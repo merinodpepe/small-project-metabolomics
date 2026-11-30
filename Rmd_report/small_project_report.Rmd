@@ -89,7 +89,9 @@ Benjamini-Hochberg correction, PCA and PLS-DA.
 
 **Golden rule of this analysis.** A quarter of the samples are locked away as an external test set
 *before* any supervised step. Every choice (tests, number of latent variables, which metabolites to
-keep) is made on the training set only. The test set is used once, at the end.
+keep) is made on the training set only. The test set is used once, at the end. In practice the single split was evaluated twice: during development a reproducibility fix changed the
+random split (test AUC 0.933 on the first split, 0.947 on the current one). This is one more reason why the
+repeated hold-out (section 13), not the single split, is our headline estimate.
 
 **How this report is built.** All computations live in `small_project_analysis.R`. This document only
 loads its saved results, figures and tables, and shows the corresponding code of the script in each
@@ -137,7 +139,8 @@ relative standard deviation (RSD) measures technical noise. The median RSD is
 **`r pct(median(rsd_qc))`** after normalisation (`r pct(median(rsd_raw))` before; the paper reports
 24.5%). `r sum(rsd_qc > 0.30)` metabolites exceed the common 30% acceptance limit. We keep them all,
 as the paper did, and let the model down-weight them. Normalisation does not improve the QC pools,
-which is expected: they have no dilution differences for mTIC to correct.
+which is expected: they have no dilution differences for mTIC to correct. Caveat: all 12 QC pools were injected on the last acquisition day (section 15), so this RSD measures
+within-day noise only and underestimates the technical variability across days.
 
 ```{r qc-rsd, fig.cap = "Technical variability of each metabolite in the pooled QC samples."}
 fig("02_qc_rsd_histogram.png")
@@ -224,7 +227,9 @@ for metabolomics, so the 2-D score plot shows only a small part of the informati
 fig("05_pca_scores_with_qc.png", "05_pca_scores_sex.png")
 ```
 
-The QC pools form a compact group, so technical noise is small compared with biological variation.
+The QC pools are tighter than the biological samples, but they sit off-centre instead of in the middle
+of the cloud, as a pooled mixture should. They were all injected on one day, and section 15 shows that
+acquisition day is a strong batch effect.
 Men and women **overlap completely** in PC1–PC2: sex is not the main source of variance. The PC
 most associated with sex is `r names(which.min(pc_sex_p))` (Mann-Whitney p = `r pv(min(pc_sex_p))`).
 Separating the sexes needs a supervised method.
@@ -363,6 +368,9 @@ This is one point on the plateau, not a sharp optimum.
 > **Caution.** This CV AUC is **optimistic**. RFE chose the subset using the same training samples that
 > form the CV folds (feature selection outside the CV loop). Honest estimates come from the external
 > test set (section 12) and the repeated hold-out (section 13).
+> The SE used by the 1-SE rule is also too small (`r f(rfe$path$se[rfe$best])` here): it treats the
+> `r N_REPEATS * K_FOLDS` fold AUCs as independent although repeated folds share samples, so the rule
+> lands close to the maximum instead of trimming the model.
 
 # Final model and external validation
 
@@ -413,7 +421,7 @@ set is small.
 
 ## Permutation test
 
-Is the model better than chance? We shuffle the sex labels `r N_PERM` times and redo the CV
+Is the PLS-DA model with all metabolites better than chance? We shuffle the sex labels `r N_PERM` times and redo the CV
 (all metabolites, LV choice included) each time.
 
 ```{r src_permutation, eval = FALSE, echo = TRUE}
@@ -425,7 +433,9 @@ fig("12_permutation_test.png")
 
 With shuffled labels the CV AUC averages `r f(mean(perm_auc))`; the real labels give
 `r f(obs_auc)` (quick 1-repeat CV). **p = `r f(p_perm, 4)`**, the smallest value possible with
-`r N_PERM` permutations.
+`r N_PERM` permutations, so we report p ≤ `r f(1 / (N_PERM + 1), 3)`. The test covers the all-metabolite
+model with its LV tuning. RFE is not inside the permutation loop, so this test alone says nothing about the
+selected `r length(rfe$features)`-metabolite model; the repeated hold-out below covers that.
 
 ## Repeated hold-out of the whole pipeline
 
@@ -441,10 +451,15 @@ fig("12_repeated_holdout.png")
 
 Over `r N_SPLITS` splits the test AUC is **`r f(mean(rep_tab$test_auc_rfe))` ±
 `r f(sd(rep_tab$test_auc_rfe))`** for the RFE model and `r f(mean(rep_tab$test_auc_all))` ±
-`r f(sd(rep_tab$test_auc_all))` with all metabolites. Our single split (`r f(metrics$estimate[1])`) sits near the
-top of that range, so the **realistic performance is AUC ≈ `r f(mean(rep_tab$test_auc_rfe), 2)`**. The
-selected subset size varies from `r min(rep_tab$n_features)` to `r max(rep_tab$n_features)`
-(median `r median(rep_tab$n_features)`): the core markers are stable, the exact list is not.
+`r f(sd(rep_tab$test_auc_all))` with all metabolites. Our single split (`r f(metrics$estimate[1])`) is above the
+97.5% quantile of the splits (2.5–97.5% range `r f(quantile(rep_tab$test_auc_rfe, .025))`–`r f(quantile(rep_tab$test_auc_rfe, .975))`),
+so the **realistic performance is AUC ≈ `r f(mean(rep_tab$test_auc_rfe), 2)`**.
+**Feature selection gives no clear gain:** the paired difference RFE − all metabolites is
+`r f(mean(rep_tab$test_auc_rfe - rep_tab$test_auc_all))` ± `r f(sd(rep_tab$test_auc_rfe - rep_tab$test_auc_all))`,
+and RFE wins in only `r sum(rep_tab$test_auc_rfe > rep_tab$test_auc_all)` of `r N_SPLITS` splits.
+The selected subset size varies from `r min(rep_tab$n_features)` to `r max(rep_tab$n_features)`
+(median `r median(rep_tab$n_features)`): the exact list is not stable, only a small core is (below).
+Each split uses 2 CV repeats instead of `r N_REPEATS` to limit the runtime.
 
 ```{r stability-plot, out.width = "65%", fig.cap = "Selection stability: how often RFE kept each metabolite across the repeated hold-out splits."}
 fig("12_selection_stability.png")
@@ -465,10 +480,15 @@ samples, as the authors did, and compare with their published p-values (suppleme
 fig("13_pvalues_vs_paper.png")
 ```
 
-The agreement is almost perfect (**Spearman ρ = `r f(r_p, 2)`** over `r nrow(cmp)` metabolites), so
-the import and normalisation are right. We find `r sum(cmp$p_bh < .05)` metabolites at FDR < 0.05
-versus the paper's `r sum(cmp$paper_p_adj < .05)`. The small differences come from normalisation
-details and the outlier we removed.
+The ranking of the p-values agrees closely (**Spearman ρ = `r f(r_p, 2)`** over `r nrow(cmp)` metabolites).
+This is a reproduction check, not an independent validation: it is the same test on almost the same data,
+so close agreement is expected once the import is right. Other quantities agree less well. We find
+`r sum(cmp$p_bh < .05)` metabolites at FDR < 0.05 against the paper's `r sum(cmp$paper_p_adj < .05)`; our
+training VIPs correlate with the paper's VIPs at only ρ = `r f(r_vip, 2)`; and some fold changes differ in
+size (4-hydroxybutyric acid `r f(hl$fc_MF[hl$paper_name == "4-hydroxybutyric acid"], 2)` here vs 4.41 in the
+paper, α-ketoglutarate `r f(hl$fc_MF[hl$paper_name == "alpha-ketoglutarate"], 2)` vs 2.29). Part of the
+fold-change gap is probably because ours uses medians and the paper's likely means; we did not test the
+other possible causes (normalisation details, the removed outlier).
 
 ```{r highlights}
 hl_show <- hl[, c("paper_name", "metabolite", "p_mw", "p_bh", "fc_MF", "our_VIP_rank", "rfe_stability")]
@@ -478,13 +498,17 @@ tab(hl_show, sprintf("The %d metabolites highlighted by the paper, in our all-sa
     digits = 4)
 ```
 
-**Biological reading.** Every highlighted metabolite points the same way as in the paper:
+**Biological reading.** Every highlighted metabolite points the same way as in the paper (table above):
 
-* **Higher in women:** succinic, malic, fumaric, citric and 2-hydroxyglutaric acid are
-  **TCA-cycle intermediates** or close relatives, as are glycine and N-acetylaspartic acid. This
-  matches the paper's "TCA" enrichment cluster.
-* **Higher in men:** α-ketoglutarate, 4-hydroxybutyric acid (the paper's "butyrates" cluster) and
-  medium- and long-chain **saturated fatty acids** (caprylic, stearic acid).
+* **Higher in women:** succinic, malic, fumaric and citric acid (**TCA-cycle intermediates**),
+  2-hydroxyglutaric acid (a derivative of α-ketoglutarate), glycine and N-acetylaspartic acid (not TCA
+  intermediates), and several sugars (xylose, lyxose, maltose).
+* **Higher in men:** **α-ketoglutarate, which is also a TCA-cycle intermediate**, 4-hydroxybutyric acid
+  (the paper's "butyrates" cluster) and medium- and long-chain **saturated fatty acids** (caprylic, capric,
+  pelargonic, stearic, heptadecanoic acid).
+* So the TCA cycle does not simply go up in women: most of its intermediates are higher in women but
+  α-ketoglutarate is higher in men. The data show a sex difference *within* the cycle, consistent with the
+  paper's "TCA" enrichment cluster, which does not imply a direction for the whole cycle.
 * The authors link part of the difference to **sex hormones**. For example, androgens stimulate
   UDP-glucose dehydrogenase, which produces UDP-glucuronic acid, higher in men.
 * **Practical implication:** urinary biomarker studies (for example for interstitial cystitis, which
@@ -525,7 +549,15 @@ tab(data.frame(Model = c("RFE-selected", "All metabolites"),
     sprintf("Repeated hold-out test AUC (mean ± SD over %d splits) without and with day correction.", N_SPLITS))
 ```
 
-<!-- TODO interpretation (priority 2) -->
+**Interpretation.** Acquisition day is a strong batch effect and it is partly confounded with sex (day
+170915 has more women, day 170917 more men). Removing the day offsets, estimated on the training set while
+adjusting for sex, leaves prediction essentially unchanged: the paired difference is within split-to-split
+noise. The key univariate markers keep their direction; succinic, malic, N-acetylaspartic and
+4-hydroxybutyric acid stay at FDR < 0.05, while glycine and α-ketoglutarate drop to FDR ≈ 0.08–0.10. Of the
+`r sum(sel_freq$freq >= 0.9)` metabolites selected in at least 90% of splits,
+`r sum(sel_freq_c$freq >= 0.9 & sel_freq_c$freq_uncorrected >= 0.9)` keep that frequency after correction.
+The identified ones are succinic, malic, fumaric, 2-hydroxyglutaric and N-acetylaspartic acid and glycine:
+the markers least likely to be a batch artefact. α-Ketoglutarate does not stay in this group.
 
 # Conclusions and limitations
 
@@ -533,24 +565,36 @@ tab(data.frame(Model = c("RFE-selected", "All metabolites"),
 
 * Sex leaves a **clear but diffuse** metabolic signature in urine. It is invisible in the first two
   PCs, and only `r sum(uni$p_bh < FDR_LEVEL)` metabolites survive FDR correction in training.
-  Yet a PLS-DA model predicts sex on unseen people with AUC `r f(mean(rep_tab$test_auc_rfe), 2)`–`r f(metrics$estimate[1], 2)`.
-* VIP-guided RFE keeps `r length(rfe$features)` metabolites and improves performance slightly over the full
-  model. It is also easier to interpret.
-* The model is significantly better than chance (permutation p = `r f(p_perm, 3)`), and the key
-  metabolites reproduce the published study.
+  Yet a PLS-DA model predicts sex on unseen people with **AUC ≈ `r f(mean(rep_tab$test_auc_rfe), 2)`**
+  (repeated hold-out; `r f(metrics$estimate[1], 2)` on our single split, which was a favourable one).
+* VIP-guided RFE keeps `r length(rfe$features)` metabolites on our split but **does not clearly improve
+  prediction**: it beats the all-metabolite model in only `r sum(rep_tab$test_auc_rfe > rep_tab$test_auc_all)`
+  of `r N_SPLITS` splits. Its value is interpretability. The selected list is unstable; the robust core is the
+  small set selected in at least 90% of splits with and without the day correction.
+* The PLS-DA model with all metabolites is significantly better than chance (permutation
+  p ≤ `r f(1 / (N_PERM + 1), 3)`). The paper's key metabolites are recovered with the same direction, and
+  the strongest ones survive the correction for acquisition day.
+* Biologically, women excrete more succinic, malic, fumaric and citric acid and men more α-ketoglutarate:
+  a sex difference **within** the TCA cycle, not a uniform increase in women.
 
 **Limitations**
 
 * **Small test set** (n = `r length(yte)`): wide confidence intervals. The repeated hold-out is the
   more reliable summary.
 * **The CV AUC after RFE is optimistic**, because selection happened outside the CV loop. Nested CV
-  would remove this bias; the repeated hold-out plays that role here.
+  would remove this bias; the repeated hold-out plays that role here. The SE behind the 1-SE rule is also underestimated, because repeated folds share samples.
 * **Many unknown compounds** (`r sum(!annot$known)` of `r ncol(X_all)`) cannot be interpreted biologically.
 * **Noisy features** (QC RSD > 30%) were kept, as in the paper.
 * **Steps using all samples:** the zero-replacement value, the mTIC constant and the outlier PCA use
   all samples before the split. None uses the labels, so the effect is negligible.
-* **Unmeasured confounders:** diet, age, hormonal status. One clinic and one analytical batch: no
-  independent validation cohort.
+* **Batch effect:** samples were acquired over 3 days, partly confounded with sex, and all QC pools
+  were run on the last day. A sex-adjusted day correction does not change the conclusions, but day 170917
+  has only 21 biological samples, so its offset is imprecise.
+* **Unmeasured confounders:** diet, age, hormonal status. One clinic and no independent validation cohort.
+* **The single test set was evaluated twice** during development (see the golden rule in the introduction).
+* **Shortcuts:** the repeated hold-out uses 2 CV repeats per split instead of `r N_REPEATS`; the T² limit
+  uses the formula for new observations rather than the Beta-based one for calibration samples (we did not
+  check whether it changes the flagged samples).
 
 # Appendix: session information {-}
 
