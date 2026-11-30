@@ -132,4 +132,26 @@ All-sample BH-FDR<0.05: ours 40, paper 25
 10           37          FALSE         0.300
 20           78           TRUE         0.733
 8            51           TRUE         0.733
+Batch effect: acquisition day ... 
+       Female Male QC
+170915     30   20  0
+170916     24   26  0
+170917      7   14 12
+Day effect (Kruskal-Wallis, 120 biological samples): 146 of 414 metabolites p<0.05, 111 BH<0.05 
+PC vs day (Kruskal p): PC1 0.0011, PC2 0.00013, PC3 2.9e-13, PC4 0.48, PC5 0.018 
+Day-corrected main split: RFE 98 metabolites, 3 LV, test AUC 0.916 (DeLong 0.819-1.000); all-metabolite AUC 0.858 
+  uncorrected: 73 metabolites, 3 LV, test AUC 0.947 (DeLong 0.876-1.000); all-metabolite AUC 0.822 
+Repeated hold-out with day correction (30 splits, same test sets as 12d) ... 
+Repeated hold-out test AUC, uncorrected: RFE 0.873 +/- 0.046; all-metabolite 0.847 +/- 0.060 
+Repeated hold-out test AUC, day-corrected: RFE 0.854 +/- 0.063 (median 81 features); all-metabolite 0.857 +/- 0.058 
+Paired difference corrected - uncorrected: RFE -0.019 +/- 0.047 (corrected higher in 8/30 splits); all-metabolite 0.010 +/- 0.072 (17/30) 
+Markers with selection freq >= 0.9: 19 uncorrected; 11 of them keep freq >= 0.9 after day correction (20 corrected markers >= 0.9) 
+Top 10 corrected markers: 2-hydroxyglutaric acid (1.00, Female); BB1725 (1.00, Female); BB34152 (1.00, Female); BB7402 (1.00, Female); fumaric acid (1.00, Female); malic acid (1.00, Female); succinic acid (1.00, Female); BB1673 (0.97, Female); BB210314 (0.97, Female); N-acetylaspartic acid (0.97, Female) 
+Day-corrected training univariate: 9 BH<0.05 (uncorrected: 5) 
+  succinic acid          p 2.1e-06 -> 2.1e-06 (BH 0.00088), FC M/F 0.57 -> 0.52, same direction TRUE, keeps p<0.05: TRUE 
+  malic acid             p 0.00017 -> 0.00014 (BH 0.02), FC M/F 0.54 -> 0.57, same direction TRUE, keeps p<0.05: TRUE 
+  N-acetylaspartic acid  p 7.3e-05 -> 8e-05 (BH 0.017), FC M/F 0.72 -> 0.72, same direction TRUE, keeps p<0.05: TRUE 
+  glycine                p 0.0003 -> 0.0028 (BH 0.077), FC M/F 0.48 -> 0.61, same direction TRUE, keeps p<0.05: TRUE 
+  alpha-ketoglutarate    p 0.0047 -> 0.008 (BH 0.098), FC M/F 1.64 -> 1.59, same direction TRUE, keeps p<0.05: TRUE 
+  4-hydroxybutyric acid  p 0.0043 -> 0.0011 (BH 0.049), FC M/F 1.54 -> 1.31, same direction TRUE, keeps p<0.05: TRUE 
 Done. Figures in output/figures, tables in output/tables 

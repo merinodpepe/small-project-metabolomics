@@ -14,11 +14,13 @@
 #    5. PCA                            11. Final model + external validation
 #    6. Stratified hold-out split      12. Figure-of-merit uncertainty
 #                                      13. Comparison with the published study
+#                                      14. Batch effect (acquisition day)
 #
 #  Run from the project folder:   Rscript small_project_analysis.R
 #  Outputs go to output/figures (PNG) and output/tables (CSV).
 ###############################################################################
 
+## ---- src_setup ----
 # ---------------------------------------------------------------------------
 # 0. Setup
 # ---------------------------------------------------------------------------
@@ -66,6 +68,7 @@ save_fig <- function(p, name, w = 7, h = 5) {
 save_tab <- function(x, name) write.csv(x, file.path(TAB_DIR, name), row.names = FALSE)
 log_msg  <- function(...) cat(sprintf(...), "\n")
 
+## ---- src_import ----
 # ---------------------------------------------------------------------------
 # 1. Import data
 # ---------------------------------------------------------------------------
@@ -80,6 +83,9 @@ sample_id   <- as.character(unlist(raw[4, sample_cols]))   # "label" row
 treatment   <- as.character(unlist(raw[8, sample_cols]))   # "treatment" row
 group <- ifelse(grepl("Female", treatment), "Female",
          ifelse(grepl("Male",   treatment), "Male", "QC"))
+# Acquisition day = first 6 chars (YYMMDD) of the file id in header row 1.
+# Used only in section 14 (batch effect); aligned with the injection order.
+day <- substr(as.character(unlist(raw[1, sample_cols])), 1, 6)
 
 annot <- raw[10:nrow(raw), 1:9]
 names(annot) <- c("name", "ret_index", "quant_mz", "bb_id", "mass_spec",
@@ -97,6 +103,7 @@ log_msg("Imported %d injections x %d metabolites (%d known, %d unknown)",
         nrow(X_all), ncol(X_all), sum(annot$known), sum(!annot$known))
 print(table(group))
 
+## ---- src_preprocess ----
 # ---------------------------------------------------------------------------
 # 2. Pre-processing and quality control
 # ---------------------------------------------------------------------------
@@ -138,11 +145,13 @@ save_fig(p, "02_qc_rsd_histogram.png")
 # Biological samples only from here on (QC kept for the PCA plot)
 X   <- X_norm[!is_qc, ]
 y   <- factor(group[!is_qc], levels = c("Female", "Male"))
+day_bio <- day[!is_qc]                           # acquisition day, aligned with y
 Xl  <- log10(X)                                  # log10-transformed data
 Xl_all <- log10(X_norm)                          # incl. QC, for PCA
 log_msg("Biological samples: %d (%d Female, %d Male)",
         nrow(X), sum(y == "Female"), sum(y == "Male"))
 
+## ---- src_eda ----
 # ---------------------------------------------------------------------------
 # 3. Exploratory data analysis
 # ---------------------------------------------------------------------------
@@ -209,6 +218,7 @@ p <- ggplot(tot, aes(sex, log10(before), fill = sex)) + geom_boxplot() +
   labs(title = "Total signal per sample (raw)", y = "log10 total intensity", x = NULL)
 save_fig(p, "03_total_signal_by_sex.png", 5, 4)
 
+## ---- src_pca_outliers ----
 # ---------------------------------------------------------------------------
 # 4 & 5. PCA and outlier detection
 # ---------------------------------------------------------------------------
@@ -246,7 +256,7 @@ p <- ggplot(sc, aes(PC1, PC2, colour = group, shape = group)) +
   stat_ellipse(data = subset(sc, group != "QC"), level = .95) +
   scale_colour_manual(values = COL_SEX) +
   labs(title = "PCA score plot (all injections)",
-       subtitle = "QC pools form a compact group: technical variation is small compared with biological variation",
+       subtitle = "QC pools (grey) are tighter than samples but off-centre (see batch analysis)",
        x = sprintf("PC1 (%.1f%%)", ve_all[1]), y = sprintf("PC2 (%.1f%%)", ve_all[2]))
 save_fig(p, "05_pca_scores_with_qc.png")
 
@@ -288,14 +298,15 @@ p <- ggplot(out, aes(T2, Q, colour = sex)) + geom_point(size = 2) +
   labs(title = sprintf("Outlier map: Hotelling T2 vs Q residuals (%d PCs)", A),
        subtitle = "Dotted = 95% limit, dashed = 99% limit", x = "Hotelling T2", y = "Q (SPE)")
 save_fig(p, "04_outlier_map.png")
-# Decision: we do NOT remove samples automatically. A sample is only an
-# outlier to remove if it is extreme in BOTH T2 and Q and has a technical
-# explanation; flagged samples are listed in the table and discussed.
+# Rule: samples extreme in BOTH T2 and Q at the 99% limit are removed automatically;
+# samples flagged by only one of them are kept and listed in the table.
 REMOVE <- out$sample[out$outlier_both]
 if (length(REMOVE)) log_msg("Removing (extreme in T2 and Q): %s", paste(REMOVE, collapse = ", "))
 keep <- !rownames(Xl) %in% REMOVE
 Xl <- Xl[keep, ]; X <- X[keep, ]; y <- droplevels(y[keep])
+day_bio <- day_bio[keep]
 
+## ---- src_split ----
 # ---------------------------------------------------------------------------
 # 6. Stratified hold-out split (external validation set)
 # ---------------------------------------------------------------------------
@@ -314,6 +325,7 @@ save_tab(data.frame(sample = rownames(Xl), sex = y,
                     set = ifelse(seq_along(y) %in% test_idx, "test", "train")),
          "06_sample_assignment.csv")
 
+## ---- src_univariate ----
 # ---------------------------------------------------------------------------
 # 7. Univariate hypothesis testing (TRAINING SET ONLY)
 # ---------------------------------------------------------------------------
@@ -385,6 +397,7 @@ p <- ggplot(bx, aes(sex, value, fill = sex)) + geom_boxplot(outlier.size = .8) +
        x = NULL, y = "log10 normalised intensity")
 save_fig(p, "07_top12_boxplots.png", 10, 7)
 
+## ---- src_plsda ----
 # ---------------------------------------------------------------------------
 # 8. PLS-DA with repeated stratified k-fold cross-validation
 # ---------------------------------------------------------------------------
@@ -459,6 +472,7 @@ p <- ggplot(ps, aes(LV1, LV2, colour = sex)) + geom_point(size = 2) +
        subtitle = "Supervised projection: separation here is optimistic, validate with CV / test")
 save_fig(p, "08_plsda_scores_training.png")
 
+## ---- src_vip ----
 # ---------------------------------------------------------------------------
 # 9. VIP scores (Variable Importance in Projection)
 # ---------------------------------------------------------------------------
@@ -492,6 +506,7 @@ p <- ggplot(top25, aes(reorder(metabolite, VIP), VIP, fill = direction)) + geom_
        x = NULL, fill = NULL)
 save_fig(p, "09_vip_top25.png", 7, 7)
 
+## ---- src_rfe ----
 # ---------------------------------------------------------------------------
 # 10. Recursive Feature Elimination (RFE) guided by VIP
 # ---------------------------------------------------------------------------
@@ -539,6 +554,7 @@ p <- ggplot(rfe$path, aes(n_features, cv_auc)) +
        x = "Number of metabolites (log scale)", y = "CV AUC (mean +/- SE)")
 save_fig(p, "10_rfe_curve.png")
 
+## ---- src_final ----
 # ---------------------------------------------------------------------------
 # 11. Final model and external validation
 # ---------------------------------------------------------------------------
@@ -567,6 +583,7 @@ final_features <- merge(final_features, uni[, c("metabolite", "p_mw", "p_bh", "a
 final_features <- final_features[order(-final_features$VIP_final), ]
 save_tab(final_features, "11_final_selected_features.csv")
 
+## ---- src_uncertainty ----
 # ---------------------------------------------------------------------------
 # 12. Figure-of-merit uncertainty
 # ---------------------------------------------------------------------------
@@ -589,6 +606,7 @@ metrics <- data.frame(
 print(metrics, digits = 3)
 save_tab(metrics, "12_external_validation_metrics.csv")
 
+## ---- src_permutation ----
 # (c) Permutation test: is the CV AUC better than chance? Labels are
 #     permuted and the LV selection is repeated each time (all metabolites,
 #     so the test is not biased by feature selection).
@@ -610,10 +628,12 @@ p <- ggplot(data.frame(a = perm_auc), aes(a)) +
        x = "CV AUC with permuted sex labels", y = "Count")
 save_fig(p, "12_permutation_test.png")
 
+## ---- src_repeated ----
 # (d) Repeated hold-out: rerun the WHOLE pipeline (split, LV choice, RFE,
 #     final fit) on N_SPLITS random stratified splits. The spread of the
 #     test AUCs shows how much the result depends on one particular split.
 log_msg("Repeated hold-out (%d splits of the full pipeline) ...", N_SPLITS)
+# shortcut: reps = 2 (not N_REPEATS = 5) inside each split to keep runtime ~3 min; use N_REPEATS for the final submission run if time allows.
 rep_res <- lapply(1:N_SPLITS, function(s) {
   te <- sort(strat_split(y, TEST_FRACTION)); tr <- setdiff(seq_along(y), te)
   r  <- run_rfe(Xl[tr, ], y[tr], reps = 2, verbose = FALSE)
@@ -624,7 +644,7 @@ rep_res <- lapply(1:N_SPLITS, function(s) {
   list(res = data.frame(split = s, n_features = length(r$features), LV = r$lv,
                         test_auc_rfe = auc_fast(sc, y[te]), test_auc_all = auc_fast(scf, y[te]),
                         test_acc_rfe = mean((sc > .5) == (y[te] == "Male"))),
-       feats = r$features)
+       feats = r$features, te = te)     # te recorded only (used by section 14)
 })
 rep_tab <- do.call(rbind, lapply(rep_res, `[[`, "res"))
 save_tab(rep_tab, "12_repeated_holdout.csv")
@@ -640,7 +660,7 @@ p <- ggplot(rh, aes(model, auc, fill = model)) + geom_boxplot(width = .5, alpha 
   geom_jitter(width = .1, size = 1.5) + guides(fill = "none") +
   geom_hline(yintercept = .5, linetype = 2) +
   labs(title = sprintf("Test AUC over %d repeated hold-out splits", N_SPLITS),
-       subtitle = "Whole pipeline re-run on every split",
+       subtitle = "Whole pipeline re-run on every split (2 CV repeats per split)",
        x = NULL, y = "External test AUC")
 save_fig(p, "12_repeated_holdout.png", 6, 5)
 p <- ggplot(head(sel_freq, 25), aes(reorder(metabolite, freq), 100 * freq)) +
@@ -650,12 +670,13 @@ p <- ggplot(head(sel_freq, 25), aes(reorder(metabolite, freq), 100 * freq)) +
        x = NULL, y = "Selected in % of splits")
 save_fig(p, "12_selection_stability.png", 7, 7)
 
+## ---- src_final_figs ----
 # ROC figure: test set (selected & all), CV on training
 roc_df <- function(r, lab) data.frame(fpr = 1 - r$specificities, tpr = r$sensitivities,
                                       curve = sprintf("%s (AUC %.2f)", lab, auc(r)))
 rd <- rbind(roc_df(roc_te, "Test, selected features"),
             roc_df(roc_te_full, "Test, all metabolites"),
-            roc_df(roc_cv, "Training CV, selected features"))
+            roc_df(roc_cv, "Training CV, selected features (optimistic)"))
 p <- ggplot(rd, aes(fpr, tpr, colour = curve)) + geom_path(linewidth = 1) +
   geom_abline(linetype = 2, colour = "grey50") + coord_equal() +
   scale_colour_manual(values = c("grey55", "#27AE60", "#2471A3")) +
@@ -684,6 +705,7 @@ pheatmap(t(pmin(pmax(hm, -3), 3))[, order(y)], cluster_cols = FALSE, show_colnam
          main = "Selected metabolites (autoscaled log10, samples ordered by sex)",
          filename = file.path(FIG_DIR, "11_heatmap_selected.png"), width = 9, height = 8)
 
+## ---- src_paper ----
 # ---------------------------------------------------------------------------
 # 13. Comparison with the published study (prior art)
 # ---------------------------------------------------------------------------
@@ -737,12 +759,148 @@ hl <- hl[order(hl$p_mw), ]
 print(hl, digits = 3)
 save_tab(hl, "13_paper_highlighted_metabolites.csv")
 
+## ---- src_batch ----
+# ---------------------------------------------------------------------------
+# 14. Batch effect: acquisition day
+# ---------------------------------------------------------------------------
+# The injections were acquired on 3 days and day is partly confounded with sex
+# (and all QC pools were run on day 3), so QC RSD only measures within-day-3
+# variability. Everything random is kept at the END of the script so the main
+# analysis above is not altered.
+log_msg("Batch effect: acquisition day ...")
+day_by_group <- as.data.frame.matrix(table(day, group))
+print(day_by_group)
+save_tab(cbind(day = rownames(day_by_group), day_by_group), "14_day_by_group.csv")
+
+# 14a. Kruskal-Wallis of every metabolite vs day (biological, outlier removed)
+kw_p <- apply(Xl, 2, function(v) kruskal.test(v ~ factor(day_bio))$p.value)
+day_kw <- data.frame(metabolite = colnames(Xl), p = kw_p, p_bh = p.adjust(kw_p, "BH"))
+save_tab(day_kw, "14_day_kruskal.csv")
+log_msg("Day effect (Kruskal-Wallis, %d biological samples): %d of %d metabolites p<0.05, %d BH<0.05",
+        nrow(Xl), sum(day_kw$p < .05), nrow(day_kw), sum(day_kw$p_bh < .05))
+
+# 14b. Which PC carries the day? (biological samples of pca_all)
+ib <- match(rownames(Xl), rownames(pca_all$x))
+pc_day_p <- sapply(1:5, function(k) kruskal.test(pca_all$x[ib, k] ~ factor(day_bio))$p.value)
+log_msg("PC vs day (Kruskal p): %s", paste(sprintf("PC%d %.2g", 1:5, pc_day_p), collapse = ", "))
+pcy <- 1 + which.min(pc_day_p[-1])            # PC1 on x, most day-associated other PC on y
+sc_d <- data.frame(pca_all$x[, 1:5], day = day, group = group)
+p <- ggplot(sc_d, aes(PC1, .data[[paste0("PC", pcy)]], colour = day, shape = group)) +
+  geom_point(size = 2.2, alpha = .85) +
+  labs(title = "PCA scores by acquisition day",
+       subtitle = sprintf("All injections; PC%d is the PC most associated with day", pcy),
+       x = sprintf("PC1 (%.1f%%)", ve_all[1]),
+       y = sprintf("PC%d (%.1f%%)", pcy, ve_all[pcy]), colour = "Day (YYMMDD)", shape = "Group")
+save_fig(p, "14_pca_by_day.png")
+
+# 14c. Sensitivity analysis: day correction fitted on TRAINING data only.
+# lm(x ~ day + sex): sex is in the model so the day offsets do not absorb the
+# sex signal (sex is unbalanced across days). Only day coefficients are
+# subtracted, from training and new samples alike (no leakage).
+day_correct <- function(Xtr, ytr, dtr, Xnew, dnew) {
+  dtr <- factor(dtr); B <- coef(lm(Xtr ~ dtr + ytr))
+  off <- function(d) {                     # day offset per sample; unseen day -> 0
+    M <- matrix(0, length(d), ncol(Xtr), dimnames = list(NULL, colnames(Xtr)))
+    for (l in levels(dtr)[-1]) {
+      i <- d %in% l; M[i, ] <- matrix(B[paste0("dtr", l), ], sum(i), ncol(Xtr), byrow = TRUE)
+    }
+    M
+  }
+  list(train = Xtr - off(as.character(dtr)), new = Xnew - off(as.character(dnew)))
+}
+day_tr <- day_bio[train_idx]; day_te <- day_bio[test_idx]
+cc <- day_correct(Xtr, ytr, day_tr, Xte, day_te)
+
+# Main split, corrected
+rfe_c <- run_rfe(cc$train, ytr, verbose = FALSE)
+fit_c <- fit_plsda(cc$train[, rfe_c$features, drop = FALSE], ytr, rfe_c$lv)
+roc_c <- roc(yte, predict_plsda(fit_c, cc$new[, rfe_c$features, drop = FALSE], rfe_c$lv),
+             levels = c("Female", "Male"), direction = "<", quiet = TRUE)
+cv_c  <- cv_plsda(cc$train, ytr); lv_c <- pick_1se(cv_c$mean, cv_c$se)
+roc_c_full <- roc(yte, predict_plsda(fit_plsda(cc$train, ytr, lv_c), cc$new, lv_c),
+                  levels = c("Female", "Male"), direction = "<", quiet = TRUE)
+ci_c <- ci.auc(roc_c, method = "delong")
+log_msg("Day-corrected main split: RFE %d metabolites, %d LV, test AUC %.3f (DeLong %.3f-%.3f); all-metabolite AUC %.3f",
+        length(rfe_c$features), rfe_c$lv, auc(roc_c), ci_c[1], ci_c[3], auc(roc_c_full))
+log_msg("  uncorrected: %d metabolites, %d LV, test AUC %.3f (DeLong %.3f-%.3f); all-metabolite AUC %.3f",
+        length(sel), lv_final, auc(roc_te), ci_delong[1], ci_delong[3], auc(roc_te_full))
+
+# Repeated hold-out on the SAME splits as 12(d) (paired). The CV folds inside
+# run_rfe / cv_plsda are drawn anew, so they still differ from 12(d).
+log_msg("Repeated hold-out with day correction (%d splits, same test sets as 12d) ...", N_SPLITS)
+rep_c <- lapply(1:N_SPLITS, function(s) {
+  te <- rep_res[[s]]$te; tr <- setdiff(seq_along(y), te)
+  cc <- day_correct(Xl[tr, ], y[tr], day_bio[tr], Xl[te, ], day_bio[te])
+  r  <- run_rfe(cc$train, y[tr], reps = 2, verbose = FALSE)
+  f  <- fit_plsda(cc$train[, r$features, drop = FALSE], y[tr], r$lv)
+  sc <- predict_plsda(f, cc$new[, r$features, drop = FALSE], r$lv)
+  cvf <- cv_plsda(cc$train, y[tr], reps = 2); lvf <- pick_1se(cvf$mean, cvf$se)
+  scf <- predict_plsda(fit_plsda(cc$train, y[tr], lvf), cc$new, lvf)
+  list(res = data.frame(split = s, n_features = length(r$features), LV = r$lv,
+                        test_auc_rfe = auc_fast(sc, y[te]), test_auc_all = auc_fast(scf, y[te])),
+       feats = r$features)
+})
+rep_c_tab <- do.call(rbind, lapply(rep_c, `[[`, "res"))
+batch_sens <- data.frame(split = rep_tab$split,
+  auc_rfe_uncorrected = rep_tab$test_auc_rfe, auc_rfe_corrected = rep_c_tab$test_auc_rfe,
+  auc_all_uncorrected = rep_tab$test_auc_all, auc_all_corrected = rep_c_tab$test_auc_all,
+  n_features_uncorrected = rep_tab$n_features, n_features_corrected = rep_c_tab$n_features)
+save_tab(batch_sens, "14_batch_sensitivity.csv")
+d_rfe <- batch_sens$auc_rfe_corrected - batch_sens$auc_rfe_uncorrected
+d_all <- batch_sens$auc_all_corrected - batch_sens$auc_all_uncorrected
+log_msg("Repeated hold-out test AUC, uncorrected: RFE %.3f +/- %.3f; all-metabolite %.3f +/- %.3f",
+        mean(rep_tab$test_auc_rfe), sd(rep_tab$test_auc_rfe), mean(rep_tab$test_auc_all), sd(rep_tab$test_auc_all))
+log_msg("Repeated hold-out test AUC, day-corrected: RFE %.3f +/- %.3f (median %d features); all-metabolite %.3f +/- %.3f",
+        mean(rep_c_tab$test_auc_rfe), sd(rep_c_tab$test_auc_rfe), median(rep_c_tab$n_features),
+        mean(rep_c_tab$test_auc_all), sd(rep_c_tab$test_auc_all))
+log_msg("Paired difference corrected - uncorrected: RFE %.3f +/- %.3f (corrected higher in %d/%d splits); all-metabolite %.3f +/- %.3f (%d/%d)",
+        mean(d_rfe), sd(d_rfe), sum(d_rfe > 0), N_SPLITS, mean(d_all), sd(d_all), sum(d_all > 0), N_SPLITS)
+
+# Marker stability after correction
+sel_freq_c <- sort(table(unlist(lapply(rep_c, `[[`, "feats"))), decreasing = TRUE) / N_SPLITS
+sel_freq_c <- data.frame(metabolite = names(sel_freq_c), freq = as.numeric(sel_freq_c))
+sel_freq_c$freq_uncorrected <- sel_freq$freq[match(sel_freq_c$metabolite, sel_freq$metabolite)]
+sel_freq_c$direction <- higher_in(cc$train, ytr)[sel_freq_c$metabolite]
+save_tab(sel_freq_c, "14_selection_stability_daycorrected.csv")
+stable_unc <- sel_freq$metabolite[sel_freq$freq >= 0.9]
+f_c <- sel_freq_c$freq[match(stable_unc, sel_freq_c$metabolite)]
+log_msg("Markers with selection freq >= 0.9: %d uncorrected; %d of them keep freq >= 0.9 after day correction (%d corrected markers >= 0.9)",
+        length(stable_unc), sum(f_c >= 0.9, na.rm = TRUE), sum(sel_freq_c$freq >= 0.9))
+top10_c <- head(sel_freq_c, 10)
+log_msg("Top 10 corrected markers: %s", paste(sprintf("%s (%.2f, %s)", top10_c$metabolite, top10_c$freq,
+        sub("higher in ", "", top10_c$direction)), collapse = "; "))
+
+# Univariate check on the corrected training set
+uni_c <- univariate(cc$train, ytr)
+log_msg("Day-corrected training univariate: %d BH<0.05 (uncorrected: %d)",
+        sum(uni_c$p_bh < FDR_LEVEL), sum(uni$p_bh < FDR_LEVEL))
+key_mets <- c("succinic acid", "malic acid", "N-acetylaspartic acid", "glycine",
+              "alpha-ketoglutarate", "4-hydroxybutyric acid")
+key_chk <- do.call(rbind, lapply(key_mets, function(n) {
+  m <- match_name(n); a <- uni[uni$metabolite == m, ]; b <- uni_c[uni_c$metabolite == m, ]
+  data.frame(metabolite = m, p_unc = a$p_mw, fc_unc = a$fc_MF, p_cor = b$p_mw, p_bh_cor = b$p_bh,
+             fc_cor = b$fc_MF, same_direction = (a$fc_MF > 1) == (b$fc_MF > 1),
+             keeps = (a$fc_MF > 1) == (b$fc_MF > 1) && b$p_mw < .05)
+}))
+for (i in seq_len(nrow(key_chk))) with(key_chk[i, ],
+  log_msg("  %-22s p %.2g -> %.2g (BH %.2g), FC M/F %.2f -> %.2f, same direction %s, keeps p<0.05: %s",
+          metabolite, p_unc, p_cor, p_bh_cor, fc_unc, fc_cor, same_direction, keeps))
+
+## ---- src_save ----
 # ---------------------------------------------------------------------------
 # Save everything for the report
 # ---------------------------------------------------------------------------
 save(list = c("annot", "group", "X", "Xl", "y", "train_idx", "test_idx", "uni", "uni_all",
               "vip_tab", "rfe", "final_features", "metrics", "cm", "rep_tab", "sel_freq",
-              "pca_var", "gauss", "out", "cmp", "hl", "perm_auc", "obs_auc", "p_perm", "lv_tab"),
+              "pca_var", "gauss", "out", "cmp", "hl", "perm_auc", "obs_auc", "p_perm", "lv_tab",
+              "day", "day_bio", "day_by_group", "day_kw", "pc_day_p", "batch_sens", "sel_freq_c",
+              "uni_c", "key_chk", "rfe_c",
+              # extra objects used by Rmd_report/small_project_report.Rmd
+              "TEST_FRACTION", "K_FOLDS", "N_REPEATS", "MAX_LV", "RFE_DROP", "RFE_MIN", "N_PERM",
+              "N_BOOT", "N_SPLITS", "FDR_LEVEL", "X_all", "n_zero", "rsd_qc", "rsd_raw", "summ",
+              "n80", "n90", "n_bs", "var_exp", "pc_sex_p", "split_tab", "ytr", "yte", "lv_full",
+              "ci_delong", "ci_boot", "acc", "sens", "spec", "r_p", "r_vip", "rep_c_tab",
+              "d_rfe", "d_all"),
      file = "output/results.RData")
 writeLines(capture.output(sessionInfo()), "output/sessionInfo.txt")
 log_msg("Done. Figures in %s, tables in %s", FIG_DIR, TAB_DIR)
