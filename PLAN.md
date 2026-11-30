@@ -33,6 +33,9 @@
 - [x] 14. Documentation: code comments, README, explanatory document (Claude Doc)
 
 ## Progress log
+
+Note: numbers in entries dated 2026-09-30 before the R Markdown section are historical (first split: 49 metabolites, test AUC 0.933); current numbers are in output_log.txt.
+
 - 2026-09-30 — Data inspected: 414 features (143 named, 271 unknown BinBase IDs), 60 M / 61 F / 12 QC, 3 zeros, no NAs. R 4.3.3; installed `pls`. Plan written.
 - 2026-09-30 — `small_project_analysis.R` written and run end to end (~3 min). Outputs in `output/figures`, `output/tables`, `output/results.RData`, log in `output_log.txt`.
 - Key results: mTIC normalisation; median QC RSD 26.6%; log10 raises "normal in both sexes" from 10% to 22%; 1 outlier removed (M60_052, extreme in T2 and Q); PCA: sex not in PC1/PC2 (best PC6).
@@ -63,3 +66,18 @@ Three independent reviewers (compliance, statistics, scope). Verdict: all assign
 - [x] Found a reproducibility bug while checking it: `ggrepel` consumes the global RNG when a labelled plot is drawn, so results depended on plotting. Fixed with `seed = 42` in every `geom_text_repel()` (script + Rmd). Script and Rmd now give identical numbers.
 - New headline numbers after the fix (different split): final model 73 metabolites / 3 LV (CV AUC 0.965); test AUC 0.947 (DeLong 0.88–1.00), accuracy 83.3%, sens 86.7%, spec 80.0%; all-metabolite model 0.822; training univariate 84 p<0.05, 5 BH, 2 Bonferroni. Repeated hold-out unchanged (0.873 ± 0.046), paper agreement unchanged (rho 0.98).
 - [x] Doc, README, SUMMARY, RFE chart and pipeline diagram updated to the new numbers
+
+## Independent review and fixes (2026-11-30)
+- [x] P1: batch effect by acquisition day (script section 14), Rmd now loads the script's results instead of reimplementing the pipeline, small fixes (outlier comment, reps = 2 note, ROC CV curve labelled optimistic, PCA subtitle)
+- [x] P2: report conclusions corrected (TCA direction, RFE no clear gain, permutation scope, paper agreement as reproduction check, batch limitation, test set evaluated twice, 1-SE SE underestimated)
+- [x] P3: README, SUMMARY, PLAN and the explanatory doc (online + .md/.pdf) updated
+- Key new results:
+  - Day effect: 111 of 414 metabolites BH < 0.05.
+  - Day-corrected repeated hold-out: 0.854 ± 0.063 vs 0.873 ± 0.046 uncorrected.
+  - Batch-robust markers: succinic, malic, fumaric, 2-hydroxyglutaric, N-acetylaspartic acid, glycine (higher in women); α-ketoglutarate and 4-hydroxybutyric acid higher in men.
+- Still open:
+  - Nested CV around RFE.
+  - Lasso/elastic-net or random forest comparison.
+  - Permutation test with RFE inside the loop.
+  - Sharing the online doc with graders (user's decision).
+  - AI-use declaration (user's decision).

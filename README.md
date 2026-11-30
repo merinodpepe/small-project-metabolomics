@@ -10,36 +10,36 @@ Re-analysis of Fan et al., *Sci Rep* 8, 11883 (2018) — https://doi.org/10.1038
 ## How to run
 
 ```bash
-# once: install the packages (R >= 4.1)
-Rscript -e 'install.packages(c("readxl","pls","pROC","ggplot2","ggrepel","pheatmap","e1071","gridExtra"))'
+# once: install the packages (R >= 4.1; ggplot2 >= 3.4, the code uses linewidth)
+Rscript -e 'install.packages(c("readxl","pls","pROC","ggplot2","ggrepel","pheatmap","e1071","gridExtra","knitr","rmarkdown","kableExtra"))'
 
-# from this folder (about 3 minutes)
+# from this folder (about 6 minutes)
 Rscript small_project_analysis.R > output_log.txt 2>&1
 ```
 
 Every random step uses `set.seed(2023)`, so the numbers are reproducible
 (every `geom_text_repel()` has its own `seed = 42`, otherwise drawing a labelled
-plot would shift the random stream). The Rmd report gives identical numbers:
+plot would shift the random stream). The Rmd report does not recompute anything. It loads `output/results.RData`, the figures and the tables produced by the script, and shows the script's code. So run the script first, then render (a few seconds):
 
 ```bash
 cd Rmd_report && Rscript -e 'rmarkdown::render("small_project_report.Rmd", output_format = "all")'
 ```
- All
-tunable parameters (test fraction, k, repeats, max LV, RFE step, number of
+All tunable parameters (test fraction, k, repeats, max LV, RFE step, number of
 permutations/bootstraps/splits) are at the top of the script.
 
 ## Files
 
 | Path | Content |
 |---|---|
-| `small_project_analysis.R` | The complete pipeline (sections 0–13, commented) |
+| `small_project_analysis.R` | The complete pipeline (sections 0–14, commented) |
 | `PLAN.md` | Task checklist and progress log |
 | `output_log.txt` | Console log of the last run (all key numbers) |
 | `output/figures/` | All figures (prefix = pipeline step) |
 | `output/tables/` | All result tables as CSV (prefix = pipeline step) |
-| `output/results.RData` | Main R objects, to load in a report |
+| `output/results.RData` | Main R objects; also the input of the Rmd report |
 | `Rmd_report/small_project_report.Rmd` | Same analysis as an R Markdown report (code + explanation + figures); renders to `.html` / `.pdf` |
 | `SUMMARY.txt` | One-page plain-language summary |
+| `Small Project — Statistical Learning How Everything Works.md` and its PDF | Plain-language explainer of the methods and results |
 | `41598_2018_29592_MOESM3_ESM.xlsx` | Input: raw intensities (414 metabolites × 133 injections) |
 | `41598_2018_29592_MOESM2_ESM.xlsx` | Input: the paper's per-metabolite statistics (for comparison) |
 
@@ -58,18 +58,21 @@ permutations/bootstraps/splits) are at the top of the script.
 11. **Final model** → external test set
 12. **Uncertainty**: DeLong & bootstrap AUC CIs, Clopper-Pearson CIs, permutation test, 30× repeated hold-out, selection stability
 13. **Comparison with the paper**
+14. **Batch effect** (acquisition day): day × sex table, per-metabolite Kruskal-Wallis, PCA by day, sex-adjusted day correction fitted on training only, repeated hold-out with and without correction
 
 ## Main results
 
 | | |
 |---|---|
 | Final model | PLS-DA, 73 metabolites, 3 LV |
-| External test AUC (n = 30) | 0.947 (95 % DeLong CI 0.88–1.00) |
+| External test AUC, single split (n = 30) | 0.947 (95 % DeLong CI 0.88–1.00), a favourable split |
 | Test accuracy / sensitivity / specificity | 83.3 % / 86.7 % / 80.0 % |
-| Permutation test | p = 0.005 |
-| Repeated hold-out test AUC (30 splits) | 0.87 ± 0.05 |
-| Agreement with paper's p-values | Spearman ρ = 0.98 |
+| Permutation test (all-metabolite model) | p ≤ 0.005 |
+| Repeated hold-out test AUC (30 splits), headline | 0.87 ± 0.05 |
+| Day-corrected repeated hold-out test AUC (30 splits) | 0.854 ± 0.063 |
+| Agreement with paper's p-values (reproduction check) | Spearman ρ = 0.98 |
 
-Top markers: succinic, malic, citric, 2-hydroxyglutaric, N-acetylaspartic acid and
-glycine higher in women; α-ketoglutarate, 4-hydroxybutyric acid and several
-unknowns higher in men — consistent with the published study.
+Batch-robust markers higher in women: succinic, malic, fumaric, 2-hydroxyglutaric,
+N-acetylaspartic acid and glycine. α-ketoglutarate (a TCA-cycle intermediate) and
+4-hydroxybutyric acid are higher in men. This is a sex difference within the TCA cycle,
+not a uniform increase in women, and it is consistent with the published study.

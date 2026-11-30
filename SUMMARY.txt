@@ -21,17 +21,23 @@ WHAT DOES THE CODE DO? (small_project_analysis.R, run: Rscript small_project_ana
 6. PLS-DA model (a classifier good for many correlated variables).
    5-fold cross-validation chooses the number of latent variables (4).
 7. Feature selection: rank metabolites by VIP importance and repeatedly drop
-   the least important (RFE) -> final model with 73 metabolites, 3 LVs.
-8. Test on the 30 locked people: AUC 0.95, accuracy 83%.
-9. Uncertainty: confidence intervals, permutation test (p = 0.005) and
-   30 random re-splits -> realistic AUC about 0.87.
-10. Compare with the paper: our results match it (same key metabolites).
+   the least important (RFE). RFE keeps 73 metabolites (3 LVs) but does not
+   clearly improve prediction: it wins in only 17 of 30 splits.
+8. Test on the 30 locked people: AUC 0.95, accuracy 83%. This was a favourable
+   split; see step 9.
+9. Uncertainty: confidence intervals, permutation test (p ≤ 0.005, all-metabolite
+   model) and 30 random re-splits -> realistic AUC about 0.87.
+10. Compare with the paper: our p-values reproduce the paper's ranking (a
+    reproduction check, not independent validation); some effect sizes differ.
+11. Batch effect: samples were measured on 3 days, which matters for 111 of
+    414 metabolites. Correcting for it does not change the conclusions.
 
 MAIN CONCLUSION
 Men and women have a clear but spread-out urine signature. Women have more
-TCA-cycle (energy metabolism) acids such as succinic, malic and citric acid;
-men have more alpha-ketoglutarate and 4-hydroxybutyric acid.
-The model predicts sex on new people with AUC ~0.87-0.95.
+succinic, malic, fumaric and citric acid; men have more alpha-ketoglutarate
+(also a TCA-cycle acid) and 4-hydroxybutyric acid. This is a difference inside
+the TCA cycle, not "more TCA in women".
+The model predicts sex on new people with AUC ≈ 0.87.
 
 WHERE THINGS ARE
 - output/figures/   all plots (numbered by pipeline step)

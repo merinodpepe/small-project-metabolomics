@@ -1,6 +1,6 @@
 # Small Project — Statistical Learning: How Everything Works
 
-Sep 30, 2026 · @Pepe
+2026-09-30 · @Pepe
 
 ## Overview
 
@@ -17,9 +17,11 @@ We build a reproducible R pipeline that separates healthy men and women using on
 | Quick start | `README.md` | How to run it |
 | This document | — | How everything works and what we found |
 
+The R Markdown report lives in `Rmd_report/small_project_report.Rmd`. It does not repeat the pipeline: it loads `output/results.RData`, saved by `small_project_analysis.R`, and shows the corresponding code of the script in each section. It renders to HTML or PDF, with the same numbers as the script.
+
 ## Data and exploratory analysis
 
-The dataset has 414 metabolites measured by GC-TOF-MS in 121 urine samples (61 women, 60 men), plus 12 pooled QC injections. Most metabolites are strongly right-skewed, so every model works on log10 data. One male sample (M60\_052) is removed as an outlier.
+The dataset has 414 metabolites measured by GC-TOF-MS in 121 urine samples (61 women, 60 men), plus 12 pooled QC injections. Most metabolites are strongly right-skewed, so every model works on log10 data. One male sample (M60_052) is removed as an outlier.
 
 ### Where the data comes from
 
@@ -39,7 +41,7 @@ The 414 metabolites split into 143 identified compounds (e.g. succinic acid) and
 
 ### Quality control
 
-The median relative SD across the 12 pooled QC injections is 26.6% after mTIC normalisation (25.6% before; the paper reports 24.5%). Normalisation does not help the QC pools, and that is expected: they are aliquots of one mixture, so there is no dilution difference for mTIC to correct. Its benefit is on the biological samples. 176 of the 414 metabolites exceed the common 30% acceptance limit. We keep them all, as the paper did, and let the model down-weight noisy features. In the PCA score plot the QC pools form a compact group, so technical noise is small next to biological variation (`05_pca_scores_with_qc.png`).
+The median relative SD across the 12 pooled QC injections is 26.6% after mTIC normalisation (25.6% before; the paper reports 24.5%). Normalisation does not help the QC pools, and that is expected: they are aliquots of one mixture, so there is no dilution difference for mTIC to correct. Its benefit is on the biological samples. All 12 QC pools were run on the last acquisition day, so this RSD measures within-day noise only. 176 of the 414 metabolites exceed the common 30% acceptance limit. We keep them all, as the paper did, and let the model down-weight noisy features. In the PCA score plot the QC pools are tighter than the biological samples, but they sit off-centre rather than in the middle of the cloud, as a pooled mixture should. They were all injected on one day, and the batch section shows that acquisition day is a strong batch effect (`05_pca_scores_with_qc.png`).
 
 ### Is the data Gaussian?
 
@@ -59,7 +61,7 @@ We fit a PCA with 8 components (chosen by the broken-stick rule) and compute two
 - **Hotelling T²**: how extreme the sample is *inside* the model.
 - **Q residual (SPE)**: how badly the model reconstructs it.
 
-At the 99% limits, 4 samples exceed T² and 2 exceed Q. Only **M60\_052** exceeds both, so it is the only one removed (`04_outlier_map.png`). The other flagged samples are extreme on one axis only and plausibly reflect real biological variation, so they stay.
+At the 99% limits, 4 samples exceed T² and 2 exceed Q. Only **M60_052** exceeds both, so it is the only one removed (`04_outlier_map.png`). The other flagged samples are extreme on one axis only and plausibly reflect real biological variation, so they stay.
 
 ### PCA
 
@@ -69,9 +71,9 @@ Men and women overlap in the PC1–PC2 plane (`05_pca_scores_sex.png`), so sex i
 
 ## Methodology
 
-We lock away 25% of the samples as an external test set before any modelling. Every choice (number of latent variables, which metabolites to keep) is made on the other 75% by repeated k-fold cross-validation. The test set is used exactly once, at the end. AUC-ROC is the figure of merit throughout.
+We lock away 25% of the samples as an external test set before any modelling. Every choice (number of latent variables, which metabolites to keep) is made on the other 75% by repeated k-fold cross-validation. The test set is used exactly once, at the end. In practice the single split was evaluated twice during development (AUC 0.933 on the first split, 0.947 on the current one), so the repeated hold-out, not the single split, is our headline estimate. AUC-ROC is the figure of merit throughout.
 
-&#91;embedded content: analysis pipeline · small\_project\_analysis.R sections 1–12\]
+*[embedded content]*
 
 Everything inside the dashed zone sees only the 90 training samples. The RFE loop feeds each smaller subset back into CV, and the 30 test samples are used once, at the end.
 
@@ -98,7 +100,7 @@ For each of the 414 metabolites we compute:
 
 PLS-DA is PLS regression on a dummy response (man = 1, woman = 0). PLS finds a few *latent variables* (LVs): combinations of metabolites that best covary with sex. A predicted score above 0.5 is classified as male. The classes are balanced, so this midpoint is used as is, not tuned.
 
-```latex
+```
 \text{VIP}_j = \sqrt{\frac{p \sum_{a=1}^{A} SSY_a \left( w_{ja} / \lVert w_a \rVert \right)^2}{\sum_{a=1}^{A} SSY_a}}
 ```
 
@@ -106,7 +108,7 @@ The number of LVs is tuned with **5 × repeated stratified 5-fold CV**, testing 
 
 ### 4. VIP feature ranking
 
-The VIP (Variable Importance in Projection, formula above) measures how much metabolite *j* contributes to the LVs, weighted by how much of Y each LV explains. The mean of VIP² is 1, so VIP > 1 is the usual "important" threshold. *p* is the number of metabolites, *w* are the PLS weights and *SSY\_a* is the Y variance explained by LV *a*.
+The VIP (Variable Importance in Projection, formula above) measures how much metabolite *j* contributes to the LVs, weighted by how much of Y each LV explains. The mean of VIP² is 1, so VIP > 1 is the usual "important" threshold. *p* is the number of metabolites, *w* are the PLS weights and *SSY_a* is the Y variance explained by LV *a*.
 
 ### 5. Recursive Feature Elimination (RFE)
 
@@ -132,44 +134,44 @@ The final PLS-DA model uses the selected metabolites and number of LVs and is fi
 
 ## Results
 
-The final PLS-DA model uses 49 metabolites and 3 latent variables. On the 30 untouched test samples it reaches **AUC 0.933 (95% CI 0.85–1.00)** and 86.7% accuracy. Re-running the whole pipeline on 30 random splits gives a more realistic **AUC 0.87 ± 0.05**.
+The final PLS-DA model uses 73 metabolites and 3 latent variables. On the 30 untouched test samples it reaches **AUC 0.947 (95% CI 0.88–1.00)** and 83.3% accuracy. The single split was evaluated twice during development (AUC 0.933 on the first split, 0.947 on the current one). Re-running the whole pipeline on 30 random splits gives a more realistic **AUC 0.87 ± 0.05**, and that is our headline estimate.
 
 ### Univariate tests (training set)
 
-**Primary result (Mann-Whitney + BH):** 80 of 414 metabolites have p < 0.05, against about 21 expected by chance, and 5 remain significant at FDR < 0.05. Four are identified and all are higher in women: succinic acid (p = 6×10⁻⁶), N-acetylaspartic acid, malic acid and glycine. The fifth is an unknown (BB1725). See `07_volcano_training.png` and `07_top12_boxplots.png`.
+**Primary result (Mann-Whitney + BH):** 84 of 414 metabolites have p < 0.05, against about 21 expected by chance, and 5 remain significant at FDR < 0.05. Four are identified and all are higher in women: succinic acid (p = 2×10⁻⁶), N-acetylaspartic acid, malic acid and glycine. The fifth is an unknown (BB1725). See `07_volcano_training.png` and `07_top12_boxplots.png`.
 
-**Side check:** all 3 Bonferroni hits are inside the BH set. The t-test gives a similar picture: 76 metabolites at p < 0.05, 63 of them shared with Mann-Whitney, and Spearman ρ = 0.87 between the two sets of p-values. The conclusions do not depend on the choice of test.
+**Side check:** both Bonferroni hits are inside the BH set. The t-test gives a similar picture: 78 metabolites at p < 0.05, 65 of them shared with Mann-Whitney, and Spearman ρ = 0.88 between the two sets of p-values. The conclusions do not depend on the choice of test.
 
 The p-value histogram rises sharply near zero, well above the flat line expected if nothing differed. Many metabolites carry a weak sex signal that no single test can confirm. That is the case for a multivariate model.
 
 ### PLS-DA with all 414 metabolites
 
-CV AUC peaks at 4 LVs (0.84) and then declines slightly. The training fit R²Y keeps climbing towards 1.0 (`08_plsda_lv_selection.png`). That gap is over-fitting in action: extra LVs memorise the training set without predicting better. 169 metabolites have VIP > 1.
+CV AUC peaks at 4 LVs (0.84) and then declines slightly. The training fit R²Y keeps climbing towards 1.0 (`08_plsda_lv_selection.png`). That gap is over-fitting in action: extra LVs memorise the training set without predicting better. 168 metabolites have VIP > 1.
 
 ### Feature selection (RFE)
 
-Dropping low-VIP metabolites first raises CV AUC from 0.83 (all 414) to a plateau of 0.93–0.97 between about 20 and 250 metabolites. Below about 15 it falls back to 0.83. The SEs are small (about 0.008), so the 1-SE rule lands on the peak: 49 metabolites with 3 LVs (`10_rfe_curve.png`). Treat 49 as one point on a plateau, not a sharp optimum. Across the 30 repeated splits the chosen size ranged from 20 to 180 (median 98).
+Dropping low-VIP metabolites first raises CV AUC from 0.84 (all 414) to a plateau above 0.93 between about 20 and 270 metabolites. Below about 10 it falls back to 0.77–0.84. The peak is 0.970 at 98 metabolites. The 1-SE rule picks the smallest subset within one SE of it: **73 metabolites with 3 LVs** (CV AUC 0.965; `10_rfe_curve.png`). Treat 73 as one point on a plateau, not a sharp optimum. Across the 30 repeated splits the chosen size ranged from 20 to 180 (median 98).
 
-**The CV AUC of 0.968 is not an estimate of performance on new people.** RFE chose the subset using the same training samples that make up the CV folds, so this number is biased upward. The honest estimates are the external test (0.933) and the repeated hold-out (0.87).
+**The CV AUC of 0.965 is not an estimate of performance on new people.** RFE chose the subset using the same training samples that make up the CV folds, so this number is biased upward. The honest estimate is the repeated hold-out (0.87). The single external test (0.947) is one split.
 
-&#91;embedded content: output/tables/10\_rfe\_path.csv · 49 RFE steps, 414 to 2 metabolites; test AUC from 12\_external\_validation\_metrics.csv\]
+*[embedded content]*
 
 The dashed line is the final model's AUC on the untouched test set. It sits below the CV peak because the peak was chosen on the same CV folds.
 
-| Metabolite (top 12 of 49 by VIP) | VIP | Higher in | Training p (MW) | Single-metabolite AUC |
+| Metabolite (top 12 of 73 by VIP) | VIP | Higher in | Training p (MW) | Single-metabolite AUC |
 | --- | --- | --- | --- | --- |
-| succinic acid | 1.47 | Female | 6.1×10⁻⁶ | 0.22 |
-| BB1725 (unknown) | 1.37 | Female | 6.8×10⁻⁵ | 0.26 |
-| 2-hydroxyglutaric acid | 1.28 | Female | 0.0012 | 0.30 |
-| N-acetylaspartic acid | 1.26 | Female | 0.0001 | 0.26 |
-| BB34152 (unknown) | 1.23 | Female | 0.034 | 0.37 |
-| malic acid | 1.17 | Female | 0.0002 | 0.27 |
-| BB7402 (unknown) | 1.16 | Female | 0.0032 | 0.32 |
-| BB34015 (unknown) | 1.09 | Male | 0.0012 | 0.70 |
-| BB34128 (unknown) | 1.09 | Male | 0.0032 | 0.68 |
-| BB34157 (unknown) | 1.07 | Male | 0.031 | 0.63 |
-| BB209176 (unknown) | 1.06 | Male | 0.0043 | 0.67 |
-| BB4531 (unknown) | 1.06 | Male | 0.0024 | 0.69 |
+| BB1725 (unknown) | 1.59 | Female | 2.6×10⁻⁴ | 0.28 |
+| succinic acid | 1.56 | Female | 2.1×10⁻⁶ | 0.21 |
+| N-acetylaspartic acid | 1.39 | Female | 7.3×10⁻⁵ | 0.26 |
+| 2-hydroxyglutaric acid | 1.29 | Female | 0.0011 | 0.30 |
+| malic acid | 1.20 | Female | 1.7×10⁻⁴ | 0.27 |
+| glycine | 1.19 | Female | 3.0×10⁻⁴ | 0.28 |
+| BB34152 (unknown) | 1.18 | Female | 0.069 | 0.39 |
+| BB7402 (unknown) | 1.08 | Female | 0.0033 | 0.32 |
+| BB34027 (unknown) | 1.06 | Female | 0.0011 | 0.30 |
+| BB34085 (unknown) | 1.06 | Female | 0.62 | 0.47 |
+| BB12046 (unknown) | 1.05 | Male | 0.011 | 0.66 |
+| BB34128 (unknown) | 1.05 | Male | 0.0052 | 0.67 |
 
 An AUC below 0.5 means the metabolite is *lower* in men; 0.22 is as discriminative as 0.78. The full list is in `11_final_selected_features.csv`.
 
@@ -177,25 +179,25 @@ An AUC below 0.5 means the metabolite is *lower* in men; 0.22 is as discriminati
 
 | Figure of merit | Estimate | 95% CI |
 | --- | --- | --- |
-| AUC, DeLong | 0.933 | 0.851–1.000 |
-| AUC, stratified bootstrap | 0.933 | 0.840–0.996 |
-| Accuracy (26 of 30) | 86.7% | 69.3–96.2% |
-| Sensitivity, men detected (12 of 15) | 80.0% | 51.9–95.7% |
-| Specificity, women detected (14 of 15) | 93.3% | 68.1–99.8% |
-| AUC, model with all 414 metabolites | 0.916 | 0.812–1.000 |
+| AUC, DeLong | 0.947 | 0.876–1.000 |
+| AUC, stratified bootstrap | 0.947 | 0.858–1.000 |
+| Accuracy (25 of 30) | 83.3% | 65.3–94.4% |
+| Sensitivity, men detected (13 of 15) | 86.7% | 59.5–98.3% |
+| Specificity, women detected (12 of 15) | 80.0% | 51.9–95.7% |
+| AUC, model with all 414 metabolites | 0.822 | 0.667–0.977 |
 
-The confusion matrix has 3 men predicted as women and 1 woman predicted as a man. With only 30 test samples the CIs are wide: accuracy could plausibly be anywhere from 69% to 96%.
+The confusion matrix has 2 men predicted as women and 3 women predicted as men. With only 30 test samples the CIs are wide: accuracy could plausibly be anywhere from 65% to 94%. BB34085 is an example of a metabolite that matters only in combination: it has a high VIP but no univariate difference (p = 0.62).
 
 ### How much can we trust the number?
 
-- **Permutation test:** with shuffled sex labels, the CV AUC averages 0.56 over 200 permutations. The real labels give 0.80 (same quick 1-repeat CV). p = 0.005, the smallest value possible with 200 permutations, so the model is not fitting noise.
-- **Selection bias:** the CV AUC of the chosen subset (0.97) is optimistic. RFE picked the subset because it scored well on those same folds.
-- **Repeated hold-out:** 30 new random splits with the whole pipeline re-run (split, tuning, RFE, final fit). Test AUC is 0.87 ± 0.05 (2.5–97.5% range 0.78–0.94) for the RFE model and 0.85 ± 0.06 for the all-metabolite model. Our single split (0.93) sits near the top of that range, so the honest summary is **AUC ≈ 0.87**. Feature selection helps modestly.
+- **Permutation test:** with shuffled sex labels, the CV AUC averages 0.56 over 200 permutations. The real labels give 0.83 (same quick 1-repeat CV). p ≤ 0.005, the smallest value possible with 200 permutations, so the all-metabolite model is not fitting noise. The test covers the all-metabolite PLS-DA model with its LV tuning. RFE is not inside the permutation loop, so this test says nothing about the 73-metabolite model; the repeated hold-out covers that.
+- **Selection bias:** the CV AUC of the chosen subset (0.965) is optimistic. RFE picked the subset because it scored well on those same folds.
+- **Repeated hold-out:** 30 new random splits with the whole pipeline re-run (split, tuning, RFE, final fit). Test AUC is 0.87 ± 0.05 (2.5–97.5% range 0.78–0.94) for the RFE model and 0.85 ± 0.06 for the all-metabolite model. Our single split (0.947) sits a**bove the 97.5% quantile of that range, so the honest summary is AUC ≈ 0.87. Feature selection gives no clear gain: the paired difference RFE minus all metabolites is 0.027 ± 0.070, and RFE wins in only 17 of 30 splits**.
 - **Selection stability:** the metabolites the paper highlights are among the most consistent. Succinic acid, malic acid, 2-hydroxyglutaric acid, N-acetylaspartic acid and pelargonic acid are kept in 100% of splits, glycine and fumaric acid in 97% (`12_selection_stability.png`).
 
 ### Agreement with the published study
 
-We re-ran the Mann-Whitney test on all 120 samples, as the paper did. Our p-values match the paper's almost perfectly (Spearman ρ = 0.98 over 414 metabolites; `13_pvalues_vs_paper.png`). This confirms the import and mTIC normalisation are right. We find 40 metabolites at BH-FDR < 0.05 against the paper's 25. The likely cause is small differences in normalisation and in the outlier we removed.
+We re-ran the Mann-Whitney test on all 120 samples, as the paper did. The ranking of the p-values agrees closely (Spearman ρ = 0.98 over 414 metabolites; `13_pvalues_vs_paper.png`). This is a reproduction check, not an independent validation: it is the same test on almost the same data, so close agreement is expected once the import is right. Other things agree less well. We find 40 metabolites at BH-FDR < 0.05 against the paper's 25. Our training VIPs correlate with the paper's VIPs at only ρ = 0.58.
 
 | Metabolite (paper's highlights) | Paper: direction in men | Our all-sample p | Our FC M/F | In final model | Kept in % of 30 splits |
 | --- | --- | --- | --- | --- | --- |
@@ -206,24 +208,57 @@ We re-ran the Mann-Whitney test on all 120 samples, as the paper did. Our p-valu
 | 2-hydroxyglutaric acid | lower | 1.1×10⁻⁴ | 0.66 | yes | 100 |
 | α-ketoglutarate | higher (2.29) | 3.0×10⁻⁴ | 1.89 | yes | 90 |
 | glycine | lower (0.40) | 3.4×10⁻⁴ | 0.54 | yes | 97 |
-| 4-hydroxybutyric acid | higher (4.41) | 7.5×10⁻⁴ | 1.48 | yes | 77 |
-| UDP-glucuronic acid | higher | 0.0027 | 1.45 | no | 57 |
+| 4-hydroxybutyric acid | higher (4.41) | 7.5×10⁻⁴ | 1.47 | no | 77 |
+| UDP-glucuronic acid | higher | 0.0027 | 1.45 | yes | 57 |
 | stearic acid | higher | 0.0065 | 1.18 | yes | 83 |
 
-Every highlighted metabolite points the same way as in the paper. Our fold changes are smaller for 4-hydroxybutyric acid and α-ketoglutarate, probably because the paper's figures come from a different normalisation or subset.
+Every highlighted metabolite points the same way as in the paper. The fold changes differ in size: 4-hydroxybutyric acid is 1.47 here against 4.41 in the paper, and α-ketoglutarate is 1.89 against 2.29. Part of this is probably because we use medians and the paper probably uses means. We did not test the other possible causes (normalisation details, the removed outlier).
+
+### Batch effect: acquisition day
+
+The injections were acquired on three days, and the days differ strongly. All 12 QC pools were run on the last day.
+
+| Day | Women | Men | QC |
+| --- | --- | --- | --- |
+| 170915 | 30 | 20 | 0 |
+| 170916 | 24 | 26 | 0 |
+| 170917 | 7 | 14 | 12 |
+
+Of the 414 metabolites, 146 differ between days at p < 0.05, and 111 at BH-FDR < 0.05 (Kruskal-Wallis, 120 biological samples). PC3 is the principal component most associated with day (p ≈ 3×10⁻¹³).
+
+Day is partly confounded with sex: day 170915 has more women and day 170917 more men. We estimate the day offsets on the training set only, adjusting for sex, and remove them before fitting. The conclusions do not change.
+
+| Model | Uncorrected | Day-corrected |
+| --- | --- | --- |
+| RFE-selected | 0.873 ± 0.046 | 0.854 ± 0.063 |
+| All metabolites | 0.847 ± 0.060 | 0.857 ± 0.058 |
+
+Test AUC, mean ± SD over 30 repeated hold-out splits. For the RFE model, the paired difference (corrected minus uncorrected) is −0.019 ± 0.047, which is within split-to-split noise.
+
+The key univariate markers keep their direction. Succinic, malic, N-acetylaspartic and 4-hydroxybutyric acid stay at FDR < 0.05, while glycine and α-ketoglutarate fall to FDR ≈ 0.08–0.10. Of the 19 metabolites selected in at least 90% of splits without correction, 11 keep that frequency after correction. Succinic, malic, fumaric, 2-hydroxyglutaric and N-acetylaspartic acid and glycine are stable with and without the correction. α-ketoglutarate drops out of this group.
 
 ## How the code works
 
-Everything lives in one script, `small_project_analysis.R`, split into numbered sections that follow the assignment order. It takes about 3 minutes and writes every figure and table to `output/`.
+Everything lives in one script, `small_project_analysis.R`, split into numbered sections that follow the assignment order. It takes about 3 minutes and writes every figure and table to `output/`. Section 14 adds the batch-effect analysis (acquisition day).
 
 ### Running it
 
-```bash
+```
 Rscript -e 'install.packages(c("readxl","pls","pROC","ggplot2","ggrepel","pheatmap","e1071","gridExtra"))'
 Rscript small_project_analysis.R > output_log.txt 2>&1
 ```
 
 Run it from the project folder, next to the two Excel files. The seed is fixed (`set.seed(2023)`), so every number in this document is reproduced exactly.
+
+Run the script first, then render the report, which loads its saved results:
+
+```
+cd Rmd_report
+Rscript -e 'rmarkdown::render("small_project_report.Rmd")'                                   # HTML
+Rscript -e 'rmarkdown::render("small_project_report.Rmd", output_format = "pdf_document")'   # PDF
+```
+
+**Reproducibility detail.** `ggrepel` (the non-overlapping labels) draws random numbers when a plot is rendered. Without its own seed, simply drawing a plot would shift the global random stream and change the split. Every `geom_text_repel()` therefore gets `seed = 42`. That keeps the saved results reproducible from run to run.
 
 ### Parameters (top of the script)
 
@@ -274,25 +309,29 @@ Run it from the project folder, next to the two Excel files. The seed is fixed (
 
 ## Conclusions and limitations
 
-Urine metabolites separate healthy men from women well: a realistic test AUC of about 0.87, and 0.93 on our particular split. The signal is spread over dozens of metabolites. The strongest, most stable markers are TCA-cycle intermediates, which are higher in women.
+Urine metabolites separate healthy men from women well: a realistic test AUC of about 0.87, and 0.95 on our particular split. The signal is spread over dozens of metabolites. The strongest, most stable markers include succinic and malic acid, TCA-cycle intermediates that are higher in women.
 
 ### Conclusions
 
-- **Sex leaves a clear but diffuse metabolic signature.** It is invisible in the first two PCs, only 5 metabolites survive FDR correction on 90 training samples, yet a multivariate PLS-DA model predicts sex on unseen people with AUC 0.87–0.93.
-- **The biology matches the paper.** Succinic, malic, citric, 2-hydroxyglutaric and N-acetylaspartic acid and glycine are higher in women. α-ketoglutarate, 4-hydroxybutyric acid and medium-chain fatty acids are higher in men. These match the paper's "TCA", "butyrates" and "saturated fatty acids" clusters. The authors link part of the difference to sex hormones, e.g. androgen-driven UDP-glucose dehydrogenase for UDP-glucuronic acid.
-- **Feature selection helps a little.** 49 metabolites predict slightly better than 414 (repeated hold-out AUC 0.87 vs 0.85) and are easier to interpret.
-- **The model is significant.** Permutation p = 0.005.
+- **Sex leaves a clear but diffuse metabolic signature.** It is invisible in the first two PCs, only 5 metabolites survive FDR correction on 90 training samples, yet a multivariate PLS-DA model predicts sex on unseen people with AUC about 0.87 (repeated hold-out; 0.95 on our single split, a favourable one).
+- **The** direction matches the paper for every highlighted metabolite. Succinic, malic, fumaric, citric and 2-hydroxyglutaric acid, glycine and N-acetylaspartic acid are higher in women. α-ketoglutarate, 4-hydroxybutyric acid and medium-chain fatty acids are higher in men. The paper's "TCA", "butyrates" and "saturated fatty acids" clusters fit this, but the TCA cycle does not go up as a block: α-ketoglutarate is a TCA-cycle intermediate and is higher in men. The sex difference lies within the cycle. The authors link part of the difference to sex hormones, e.g. androgen-driven UDP-glucose dehydrogenase for UDP-glucuronic acid.
+- **Feature selection** gives no clear gain. Over 30 repeated splits, RFE beats the all-metabolite model by 0.027 ± 0.070 AUC and wins in only 17 of 30 splits. Its value is interpretability; the selected list is unstable (20 to 180 metabolites across splits).
+- **The** all-metabolite PLS-DA model is significant: permutation p ≤ 0.005.
 - **Practical implication (the paper's point):** urinary biomarker studies, e.g. for interstitial cystitis, should account for sex, or baseline sex differences may be mistaken for disease effects.
 
 ### Limitations
 
-- **Small test set.** With 30 samples, the accuracy CI spans 69–96%. The repeated hold-out is the more reliable summary.
-- **Optimistic CV after RFE.** The 0.97 CV AUC is biased upwards, because the subset was chosen on those same folds. Nested CV, with RFE inside each outer fold, would remove this bias. Our repeated hold-out plays that role.
+- **Small test set.** With 30 samples, the accuracy CI spans 65–94%. The repeated hold-out is the more reliable summary.
+- **Optimistic CV after RFE.** The 0.965 CV AUC is biased upwards, because the subset was chosen on those same folds. Nested CV, with RFE inside each outer fold, would remove this bias. Our repeated hold-out plays that role. The SE used by the 1-SE rule is also too small, because repeated folds share samples.
 - **Unstable exact subsets.** The chosen subset size varies from 20 to 180 metabolites across splits (median 98). The core markers are stable, but the exact list is not.
 - **Many unknowns.** 271 of 414 features are unidentified BinBase compounds, and several are among the top VIPs. They cannot be interpreted biologically.
 - **Noisy features kept.** 176 metabolites have QC RSD > 30%. We kept them, as the paper did. Filtering them is a reasonable alternative worth trying.
 - **Confounders not measured.** Diet, age (only the 45–65 range is reported), hormonal status and urine dilution beyond mTIC and creatinine adjustment are not in the data.
-- **One population.** All samples come from one clinic and one GC-TOF-MS batch, so the model is not validated on an independent cohort.
+- **One population.** All samples come from one clinic, so the model is not validated on an independent cohort.
+
+- **Batch effect.** Samples were acquired over 3 days, partly confounded with sex, and all QC pools were run on the last day. The day correction does not change the conclusions, but day 170917 has only 21 biological samples, so its offset is imprecise.
+- **Single test set used twice.** The external test set was evaluated twice during development (AUC 0.933 on the first split, 0.947 on the current one), so treat 0.947 with some caution.
+- **Shortcut in the hold-out.** Each repeated hold-out split uses 2 CV repeats instead of 5, to limit the runtime.
 
 ### Possible extensions
 
