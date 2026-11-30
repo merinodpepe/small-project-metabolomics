@@ -1,0 +1,43 @@
+SMALL PROJECT - QUICK SUMMARY
+Team: Pepe Merino, Oscar Miguel, Yeray De Manuel, Ivan Rodriguez
+
+WHAT IS THE PROJECT ABOUT?
+We re-analyse a published study (Fan et al., Sci Rep 2018) that measured
+414 metabolites (small molecules) in the urine of 121 healthy adults
+(61 women, 60 men). The question: can we tell a man from a woman using only
+their urine chemistry, and which metabolites make the difference?
+
+WHAT DOES THE CODE DO? (small_project_analysis.R, run: Rscript small_project_analysis.R)
+1. Load the Excel data and separate women, men and 12 quality-control samples.
+2. Clean it: replace the 3 zeros, normalise each sample by its total signal
+   (corrects for how concentrated the urine is), take log10.
+3. Explore it: the data is very skewed (not Gaussian); log10 helps but most
+   metabolites are still not normal, so we use non-parametric tests.
+   PCA shows sex is not the main source of variation. One outlier removed.
+4. Split: 75% training (90 people) / 25% test (30 people), balanced by sex.
+   The test set is locked away until the very end.
+5. Univariate tests on training: Mann-Whitney + Benjamini-Hochberg correction
+   -> 5 metabolites clearly differ (succinic acid, malic acid, glycine...).
+6. PLS-DA model (a classifier good for many correlated variables).
+   5-fold cross-validation chooses the number of latent variables (4).
+7. Feature selection: rank metabolites by VIP importance and repeatedly drop
+   the least important (RFE) -> final model with 73 metabolites, 3 LVs.
+8. Test on the 30 locked people: AUC 0.95, accuracy 83%.
+9. Uncertainty: confidence intervals, permutation test (p = 0.005) and
+   30 random re-splits -> realistic AUC about 0.87.
+10. Compare with the paper: our results match it (same key metabolites).
+
+MAIN CONCLUSION
+Men and women have a clear but spread-out urine signature. Women have more
+TCA-cycle (energy metabolism) acids such as succinic, malic and citric acid;
+men have more alpha-ketoglutarate and 4-hydroxybutyric acid.
+The model predicts sex on new people with AUC ~0.87-0.95.
+
+WHERE THINGS ARE
+- output/figures/   all plots (numbered by pipeline step)
+- output/tables/    all result tables (CSV)
+- output_log.txt    all key numbers of the last run
+- Rmd_report/       the same analysis as an R Markdown report (HTML/PDF)
+- README.md         how to run it
+- PLAN.md           task list and progress log
+- Full explanation: https://claude.ai/code/artifact/5843e3b6-2a4d-4347-a925-7ffd1c2b65ad

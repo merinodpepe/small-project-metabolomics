@@ -1,0 +1,813 @@
+---
+title: "Sex-associated differences in baseline urinary metabolites"
+subtitle: "Small Project on Computational Metabolomics — Introduction to Statistical Learning for Health"
+author: "Pepe Merino, Oscar Miguel, Yeray De Manuel, Ivan Rodriguez"
+date: "Universitat de Barcelona — `r format(Sys.Date(), '%d %B %Y')`"
+mainfont: "DejaVu Serif"
+monofont: "DejaVu Sans Mono"
+fontsize: 11pt
+geometry: margin=2.2cm
+header-includes:
+  - \usepackage{fvextra}
+  - \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+    code_folding: show
+    theme: flatly
+    highlight: tango
+    df_print: kable
+  pdf_document:
+    toc: true
+    number_sections: true
+    fig_caption: true
+    latex_engine: xelatex
+params:
+  data_dir: ".."
+  seed: 2023
+  test_fraction: 0.25
+  k_folds: 5
+  n_repeats: 5
+  max_lv: 10
+  rfe_drop: 0.10
+  rfe_min: 2
+  n_perm: 200
+  n_boot: 2000
+  n_splits: 30
+  fdr_level: 0.05
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.align = "center", fig.width = 7, fig.height = 4.5,
+                      out.width = "85%", dpi = 130)
+```
+
+```{r packages}
+library(readxl)     # read the supplementary Excel files
+library(pls)        # PLS regression, used as PLS-DA with a 0/1 response
+library(pROC)       # ROC curves, AUC, DeLong and bootstrap CIs
+library(ggplot2)    # figures
+library(ggrepel)    # non-overlapping labels
+library(pheatmap)   # heatmap
+library(e1071)      # skewness
+library(gridExtra)  # several ggplots in one figure
+library(knitr)
+library(kableExtra) # nicer tables
+
+set.seed(params$seed)
+COL_SEX <- c(Female = "#C0392B", Male = "#2471A3", QC = "#7F8C8D")
+theme_set(theme_bw(base_size = 11))
+
+# small helpers for printing numbers inside the text
+f   <- function(x, d = 3) formatC(x, digits = d, format = "f")
+pct <- function(x, d = 1) paste0(formatC(100 * x, digits = d, format = "f"), "%")
+pv  <- function(p) ifelse(p < 1e-3, formatC(p, digits = 1, format = "e"), formatC(p, digits = 3, format = "f"))
+tab <- function(df, caption, digits = 3, ...) {
+  if (knitr::is_latex_output()) caption <- gsub("%", "\\%", caption, fixed = TRUE)  # % is a comment in LaTeX
+  kable(df, caption = caption, digits = digits, booktabs = TRUE, row.names = FALSE, ...) |>
+    kable_styling(bootstrap_options = c("striped", "condensed", "hover"),
+                  latex_options = c("hold_position", "striped"), full_width = FALSE)
+}
+```
+
+# Introduction
+
+**Goal.** Using only the metabolites measured in a urine sample, can we tell whether it comes from
+a man or a woman? And which metabolites carry that difference?
+
+**Study.** Fan S., Yeon A., Shahid M. *et al.* *Sex-associated differences in baseline urinary
+metabolites of healthy adults.* Sci Rep 8, 11883 (2018),
+[doi:10.1038/s41598-018-29592-3](https://doi.org/10.1038/s41598-018-29592-3). Urine from healthy
+volunteers aged 45–65 was profiled by GC-TOF mass spectrometry. The authors found sex differences
+in TCA-cycle intermediates, butyrates and saturated fatty acids. They used Mann-Whitney tests with
+Benjamini-Hochberg correction, PCA and PLS-DA.
+
+**What the assignment asks**, and where each point is answered in this report:
+
+| Assignment requirement | Section |
+|---|---|
+| Import data | 2 |
+| Summary statistics, Gaussianity, log10 transform | 4 |
+| Outlier detection | 5 |
+| PCA: 2-D score plot, how many dimensions retain the variance | 6 |
+| Hold-out for external validation, matched per sex | 7 |
+| Univariate hypothesis tests in training, AUC-ROC, multiple-test correction | 8 |
+| Train PLS-DA, optimise the number of latent variables (k-fold) | 9 |
+| VIP feature ranking | 10 |
+| Recursive Feature Elimination | 11 |
+| Final model and external validation | 12 |
+| Figure-of-merit uncertainty | 13 |
+| Interpretation in the light of prior art | 14 |
+
+**Golden rule of this analysis.** A quarter of the samples are locked away as an external test set
+*before* any supervised step. Every choice (tests, number of latent variables, which metabolites to
+keep) is made on the training set only. The test set is used once, at the end.
+
+# Data import
+
+The file `41598_2018_29592_MOESM3_ESM.xlsx` (supplementary table 1 of the paper) has an 8-row
+header block with one column per injection: row 4 holds the sample label and row 8 the group
+("1 - Male", "2 - Female" or pooled QC). Below it is an ordinary table: one row per metabolite,
+9 annotation columns, then the intensities.
+
+```{r import}
+raw <- as.data.frame(suppressMessages(
+  read_excel(file.path(params$data_dir, "41598_2018_29592_MOESM3_ESM.xlsx"),
+             col_names = FALSE, .name_repair = "minimal")))
+sample_cols <- 10:ncol(raw)
+sample_id   <- as.character(unlist(raw[4, sample_cols]))
+treatment   <- as.character(unlist(raw[8, sample_cols]))
+group <- ifelse(grepl("Female", treatment), "Female",
+         ifelse(grepl("Male",   treatment), "Male", "QC"))
+
+annot <- raw[10:nrow(raw), 1:9]
+names(annot) <- c("name", "ret_index", "quant_mz", "bb_id", "mass_spec",
+                  "pubchem", "kegg", "rsd_formula", "inchikey")
+annot$bb_id <- as.integer(annot$bb_id)
+annot$known <- !grepl("^[0-9]+$", annot$name)   # unknown compounds are named by a number
+annot$label <- make.unique(ifelse(annot$known, annot$name, paste0("BB", annot$bb_id)))
+
+X_all <- t(apply(as.matrix(raw[10:nrow(raw), sample_cols]), 2, as.numeric))  # samples x metabolites
+dimnames(X_all) <- list(sample_id, annot$label)
+table(group)
+```
+
+We have **`r nrow(X_all)` injections × `r ncol(X_all)` metabolites**: `r sum(annot$known)`
+identified compounds and `r sum(!annot$known)` unknowns, which we label `BB<BinBase id>`. There are
+`r sum(is.na(X_all))` missing values and only `r sum(X_all == 0)` exact zeros.
+
+# Pre-processing and quality control
+
+Three steps, all sample-wise so they cannot use information from the sex labels:
+
+1. **Zeros → half the minimum** positive value of that metabolite, so that log10 is defined.
+2. **mTIC normalisation** (as in the paper): each sample is divided by the summed intensity of its
+   *identified* metabolites, then multiplied by the average sum. This removes differences in overall
+   urine concentration.
+3. **log10 transform**, justified in section 4.
+
+```{r preprocess}
+for (j in which(colSums(X_all == 0) > 0)) {
+  X_all[X_all[, j] == 0, j] <- min(X_all[X_all[, j] > 0, j]) / 2
+}
+mtic   <- rowSums(X_all[, annot$known])
+X_norm <- X_all / mtic * mean(mtic)
+
+is_qc   <- group == "QC"
+rsd     <- function(M) apply(M[is_qc, ], 2, function(v) sd(v) / mean(v))
+rsd_raw <- rsd(X_all); rsd_qc <- rsd(X_norm)
+```
+
+**Quality control.** The 12 pooled QC injections are the same mixture measured repeatedly, so their
+relative standard deviation (RSD) measures technical noise. The median RSD is
+**`r pct(median(rsd_qc))`** after normalisation (`r pct(median(rsd_raw))` before; the paper reports
+24.5%). `r sum(rsd_qc > 0.30)` metabolites exceed the common 30% acceptance limit. We keep them all,
+as the paper did, and let the model down-weight them. Normalisation does not improve the QC pools,
+which is expected: they have no dilution differences for mTIC to correct.
+
+```{r qc-rsd, fig.cap = "Technical variability of each metabolite in the pooled QC samples."}
+ggplot(data.frame(rsd = 100 * rsd_qc), aes(rsd)) +
+  geom_histogram(bins = 40, fill = "grey60", colour = "white") +
+  geom_vline(xintercept = 30, linetype = 2, colour = "red") +
+  geom_vline(xintercept = 100 * median(rsd_qc), colour = "blue") +
+  labs(x = "QC relative standard deviation (%)", y = "Number of metabolites",
+       subtitle = "Blue = median, red = 30% acceptance limit")
+```
+
+From here on we work with the `r sum(!is_qc)` biological samples (QC samples reappear only in the PCA plot).
+
+```{r bio-samples}
+X      <- X_norm[!is_qc, ]
+y      <- factor(group[!is_qc], levels = c("Female", "Male"))
+Xl     <- log10(X)
+Xl_all <- log10(X_norm)
+```
+
+# Exploratory data analysis
+
+## Summary statistics
+
+```{r summary-stats}
+summ <- data.frame(
+  metabolite = colnames(X), known = annot$known,
+  mean = colMeans(X), sd = apply(X, 2, sd), median = apply(X, 2, median),
+  cv = apply(X, 2, sd) / colMeans(X),
+  skew_raw = apply(X, 2, skewness), skew_log = apply(Xl, 2, skewness), qc_rsd = rsd_qc)
+tab(head(summ[order(-summ$mean), c("metabolite", "mean", "sd", "median", "cv", "skew_raw", "skew_log")], 10),
+    "The 10 most abundant metabolites (normalised intensity).", digits = 2)
+```
+
+Intensities span several orders of magnitude and the coefficients of variation are large. The mean is
+usually well above the median: the distributions are right-skewed.
+
+## Is the data Gaussian?
+
+We run the Shapiro-Wilk test on every metabolite **within each sex separately**, because a real sex
+difference would itself make the pooled distribution look bimodal. A metabolite counts as normal only
+if p > 0.05 in both sexes.
+
+```{r gaussianity}
+sw_normal <- function(M) apply(sapply(levels(y), function(g)
+  apply(M[y == g, ], 2, function(v) shapiro.test(v)$p.value)) > 0.05, 1, all)
+summ$normal_raw <- sw_normal(X)
+summ$normal_log <- sw_normal(Xl)
+gauss <- data.frame(Scale = c("raw", "log10"),
+                    `Normal in both sexes` = pct(c(mean(summ$normal_raw), mean(summ$normal_log))),
+                    `Median abs. skewness` = c(median(abs(summ$skew_raw)), median(abs(summ$skew_log))),
+                    check.names = FALSE)
+tab(gauss, "Gaussianity before and after log10 (Shapiro-Wilk, p > 0.05 in both sexes).", digits = 2)
+```
+
+```{r skewness, fig.cap = "Skewness of the 414 metabolites before and after log10."}
+sk <- rbind(data.frame(scale = "raw", skew = summ$skew_raw),
+            data.frame(scale = "log10", skew = summ$skew_log))
+sk$scale <- factor(sk$scale, c("raw", "log10"))
+ggplot(sk, aes(skew, fill = scale)) +
+  geom_histogram(bins = 50, alpha = .7, position = "identity") +
+  geom_vline(xintercept = 0, linetype = 2) +
+  scale_fill_manual(values = c(raw = "grey50", log10 = "#2471A3")) +
+  labs(x = "Skewness", y = "Number of metabolites", fill = NULL)
+```
+
+```{r example-dist, fig.height = 5.5, fig.cap = "Example: citric acid before and after log10."}
+d_ex <- data.frame(raw = X[, "citric acid"], log10 = Xl[, "citric acid"])
+grid.arrange(
+  ggplot(d_ex, aes(raw))   + geom_histogram(bins = 25, fill = "grey60") + labs(title = "raw", x = "intensity"),
+  ggplot(d_ex, aes(log10)) + geom_histogram(bins = 25, fill = "#2471A3") + labs(title = "log10", x = "log10 intensity"),
+  ggplot(d_ex, aes(sample = raw))   + stat_qq() + stat_qq_line(colour = "red") + labs(title = "QQ-plot raw"),
+  ggplot(d_ex, aes(sample = log10)) + stat_qq() + stat_qq_line(colour = "red") + labs(title = "QQ-plot log10"),
+  ncol = 2)
+```
+
+**Answer.** No, the data is not Gaussian: only `r pct(mean(summ$normal_raw), 0)` of metabolites
+pass on the raw scale. **Yes, log10 helps:** the median absolute skewness drops from
+`r f(median(abs(summ$skew_raw)), 2)` to `r f(median(abs(summ$skew_log)), 2)` and the share of normal
+metabolites doubles to `r pct(mean(summ$normal_log), 0)`. But most metabolites are still not normal,
+so the univariate tests are non-parametric (Mann-Whitney), as in the paper. All multivariate models
+use log10 data.
+
+# Outlier detection
+
+We fit a PCA on the log10, autoscaled data and compute two distances per sample:
+
+* **Hotelling T²**, the distance *inside* the PCA model (unusually extreme scores);
+* **Q residual (SPE)**, the distance *to* the model (a pattern the model cannot reconstruct).
+
+The number of components is chosen with the broken-stick rule (section 6).
+
+```{r pca-fit}
+pca <- prcomp(Xl, center = TRUE, scale. = TRUE)
+var_exp <- pca$sdev^2 / sum(pca$sdev^2)
+cum_exp <- cumsum(var_exp)
+bstick  <- rev(cumsum(1 / (length(var_exp):1))) / length(var_exp)
+n_bs    <- which(var_exp < bstick)[1] - 1
+```
+
+```{r outliers}
+A  <- max(2, n_bs); n <- nrow(Xl)
+Tm <- pca$x[, 1:A]
+T2 <- rowSums(sweep(Tm^2, 2, pca$sdev[1:A]^2, "/"))
+Q  <- rowSums((scale(Xl) - Tm %*% t(pca$rotation[, 1:A]))^2)
+T2_lim <- function(a) A * (n - 1) * (n + 1) / (n * (n - A)) * qf(a, A, n - A)
+Q_lim  <- function(a) { g <- var(Q) / (2 * mean(Q)); h <- 2 * mean(Q)^2 / var(Q); g * qchisq(a, h) }
+out <- data.frame(sample = rownames(Xl), sex = y, T2 = T2, Q = Q,
+                  T2_99 = T2 > T2_lim(.99), Q_99 = Q > Q_lim(.99))
+out$both <- out$T2_99 & out$Q_99
+```
+
+```{r outlier-map, fig.cap = "Outlier map. Dotted lines = 95% limits, dashed = 99% limits."}
+ggplot(out, aes(T2, Q, colour = sex)) + geom_point(size = 2) +
+  geom_vline(xintercept = c(T2_lim(.95), T2_lim(.99)), linetype = c(3, 2)) +
+  geom_hline(yintercept = c(Q_lim(.95),  Q_lim(.99)),  linetype = c(3, 2)) +
+  geom_text_repel(seed = 42, data = subset(out, T2_99 | Q_99), aes(label = sample), size = 3, show.legend = FALSE) +
+  scale_colour_manual(values = COL_SEX) +
+  labs(x = "Hotelling T²", y = "Q residual (SPE)", colour = NULL)
+```
+
+At the 99% limits, `r sum(out$T2_99)` samples exceed T² and `r sum(out$Q_99)` exceed Q. **Decision
+rule:** a sample is removed only if it is extreme in *both*. That applies to
+**`r paste(out$sample[out$both], collapse = ", ")`**. Samples extreme on one axis only are kept; they
+plausibly reflect real biological variation.
+
+```{r remove-outlier}
+keep <- !out$both
+Xl <- Xl[keep, ]; X <- X[keep, ]; y <- droplevels(y[keep])
+```
+
+# Principal Component Analysis
+
+```{r scree, fig.cap = "Scree plot. Bars: variance per PC; red: broken-stick; blue: cumulative (right axis)."}
+n80 <- which(cum_exp >= .80)[1]; n90 <- which(cum_exp >= .90)[1]
+pv_df <- data.frame(PC = seq_along(var_exp), var = var_exp, cum = cum_exp, bs = bstick)
+ggplot(head(pv_df, 40), aes(PC)) +
+  geom_col(aes(y = 100 * var), fill = "grey60") +
+  geom_line(aes(y = 100 * bs), colour = "red", linetype = 2) +
+  geom_line(aes(y = 100 * cum / 5), colour = "#2471A3") +
+  scale_y_continuous(sec.axis = sec_axis(~ . * 5, name = "Cumulative variance (%)")) +
+  labs(y = "Explained variance (%)")
+```
+
+**How many dimensions retain most of the variance?** PC1 explains `r pct(var_exp[1])` and PC2
+`r pct(var_exp[2])`. It takes **`r n80` PCs for 80%** and `r n90` for 90%, while the broken-stick
+rule keeps **`r n_bs` components** as clearly above noise. The variance is spread widely, typical
+for metabolomics, so the 2-D score plot shows only a small part of the information.
+
+```{r pca-scores, fig.width = 9, fig.height = 4, out.width = "100%", fig.cap = "PCA score plots. Left: all injections including QC pools. Right: biological samples only (after outlier removal)."}
+pca_all <- prcomp(Xl_all, center = TRUE, scale. = TRUE)
+ve_all  <- 100 * pca_all$sdev^2 / sum(pca_all$sdev^2)
+sc_all  <- data.frame(pca_all$x[, 1:2], group = group)
+pca_b   <- prcomp(Xl, center = TRUE, scale. = TRUE)
+ve_b    <- 100 * pca_b$sdev^2 / sum(pca_b$sdev^2)
+sc_b    <- data.frame(pca_b$x[, 1:2], group = y)
+g1 <- ggplot(sc_all, aes(PC1, PC2, colour = group, shape = group)) + geom_point(size = 2) +
+  stat_ellipse(data = subset(sc_all, group != "QC"), level = .95) +
+  scale_colour_manual(values = COL_SEX) +
+  labs(x = sprintf("PC1 (%.1f%%)", ve_all[1]), y = sprintf("PC2 (%.1f%%)", ve_all[2]),
+       colour = NULL, shape = NULL, title = "With QC pools")
+g2 <- ggplot(sc_b, aes(PC1, PC2, colour = group)) + geom_point(size = 2) + stat_ellipse(level = .95) +
+  scale_colour_manual(values = COL_SEX) +
+  labs(x = sprintf("PC1 (%.1f%%)", ve_b[1]), y = sprintf("PC2 (%.1f%%)", ve_b[2]),
+       colour = NULL, title = "Biological samples")
+grid.arrange(g1, g2, ncol = 2)
+pc_sex_p <- apply(pca_b$x[, 1:10], 2, function(s) wilcox.test(s ~ y)$p.value)
+```
+
+The QC pools form a compact group, so technical noise is small compared with biological variation.
+Men and women **overlap completely** in PC1–PC2: sex is not the main source of variance. The PC
+most associated with sex is `r names(which.min(pc_sex_p))` (Mann-Whitney p = `r pv(min(pc_sex_p))`).
+Separating the sexes needs a supervised method.
+
+# Hold-out split, matched per sex
+
+We read the slide's "Macht per sex" as **"match per sex"**: the split is drawn separately inside
+each sex, so training and test keep the same 50/50 balance.
+
+```{r split}
+strat_split <- function(y, frac)
+  unlist(lapply(split(seq_along(y), y), function(i) sample(i, round(frac * length(i)))))
+test_idx  <- sort(strat_split(y, params$test_fraction))
+train_idx <- setdiff(seq_along(y), test_idx)
+Xtr <- Xl[train_idx, ]; ytr <- y[train_idx]
+Xte <- Xl[test_idx, ];  yte <- y[test_idx]
+tab(data.frame(Set = c("Training", "External test"),
+               Female = c(sum(ytr == "Female"), sum(yte == "Female")),
+               Male   = c(sum(ytr == "Male"),   sum(yte == "Male"))),
+    "Stratified hold-out split.")
+```
+
+# Univariate hypothesis testing (training set only)
+
+For each metabolite we compute:
+
+* **Mann-Whitney U** p-value (primary test, non-parametric);
+* **AUC** of the metabolite alone = P(a random man has a higher value than a random woman).
+  0.5 = useless; values near 0 or 1 = strongly discriminant;
+* **fold change** = median(men) / median(women).
+
+With `r ncol(Xtr)` tests at α = 0.05 we expect about `r round(0.05 * ncol(Xtr))` false positives by
+chance, so p-values are corrected with **Benjamini-Hochberg** (primary; controls the false discovery
+rate). The **Welch t-test** and **Bonferroni** correction are kept as side columns for sensitivity.
+
+```{r univariate}
+auc_fast <- function(score, yy) {   # AUC via the Mann-Whitney rank formula
+  r <- rank(score); n1 <- sum(yy == "Male"); n0 <- sum(yy == "Female")
+  (sum(r[yy == "Male"]) - n1 * (n1 + 1) / 2) / (n1 * n0)
+}
+univariate <- function(Xlog, yy) {
+  p_mw <- apply(Xlog, 2, function(v) wilcox.test(v[yy == "Male"], v[yy == "Female"], exact = FALSE)$p.value)
+  res <- data.frame(
+    metabolite = colnames(Xlog),
+    known  = annot$known[match(colnames(Xlog), annot$label)],
+    p_mw   = p_mw,
+    p_bh   = p.adjust(p_mw, "BH"),
+    auc    = apply(Xlog, 2, auc_fast, yy = yy),
+    fc_MF  = apply(10^Xlog, 2, function(v) median(v[yy == "Male"]) / median(v[yy == "Female"])),
+    p_bonf = p.adjust(p_mw, "bonferroni"),
+    p_t    = apply(Xlog, 2, function(v) t.test(v[yy == "Male"], v[yy == "Female"])$p.value))
+  res[order(res$p_mw), ]
+}
+uni <- univariate(Xtr, ytr)
+tab(head(uni[, c("metabolite", "p_mw", "p_bh", "auc", "fc_MF", "p_bonf", "p_t")], 12),
+    "Top 12 metabolites in the training set. Primary: Mann-Whitney p and BH-adjusted p. Side columns: Bonferroni and t-test.",
+    digits = 4)
+```
+
+**Primary result:** `r sum(uni$p_mw < .05)` metabolites have p < 0.05 (vs about
+`r round(.05 * nrow(uni))` expected by chance) and **`r sum(uni$p_bh < params$fdr_level)` remain
+significant at FDR < 0.05**. **Side check:** Bonferroni keeps `r sum(uni$p_bonf < .05)`, all inside
+the BH set; the t-test finds `r sum(uni$p_t < .05)` at p < 0.05 and its p-values correlate with
+Mann-Whitney at Spearman ρ = `r f(cor(uni$p_mw, uni$p_t, method = "spearman"), 2)`. The conclusions do
+not depend on the test.
+
+```{r volcano, fig.height = 5, fig.cap = "Volcano plot (training set). Right = higher in men, left = higher in women."}
+uni$sig <- ifelse(uni$p_bh < params$fdr_level, "BH-FDR < 0.05",
+           ifelse(uni$p_mw < 0.05, "p < 0.05 (unadjusted)", "n.s."))
+ggplot(uni, aes(log2(fc_MF), -log10(p_mw), colour = sig)) + geom_point(alpha = .8) +
+  geom_hline(yintercept = -log10(.05), linetype = 2) +
+  geom_text_repel(seed = 42, data = subset(uni, p_bh < params$fdr_level & known), aes(label = metabolite),
+                  size = 3, show.legend = FALSE) +
+  scale_colour_manual(values = c("BH-FDR < 0.05" = "#C0392B",
+                                 "p < 0.05 (unadjusted)" = "#E67E22", "n.s." = "grey70")) +
+  labs(x = "log2 fold change (Male / Female)", y = "-log10 p (Mann-Whitney)", colour = NULL)
+```
+
+```{r pval-hist, fig.height = 3.5, fig.cap = "Distribution of the p-values. Red = expected count per bin if nothing differed."}
+ggplot(uni, aes(p_mw)) + geom_histogram(breaks = seq(0, 1, .05), fill = "grey60", colour = "white") +
+  geom_hline(yintercept = nrow(uni) / 20, colour = "red", linetype = 2) +
+  labs(x = "Mann-Whitney p-value", y = "Count")
+```
+
+The p-value histogram piles up near zero, far above the flat line expected under "no difference".
+Many metabolites carry a weak sex signal that no single test can confirm after correction. That is
+the motivation for a multivariate model.
+
+# PLS-DA and internal k-fold validation
+
+**PLS-DA** is PLS regression on a dummy response (man = 1, woman = 0). PLS builds a few *latent
+variables* (LVs): linear combinations of the metabolites with maximal covariance with the response.
+A predicted score above 0.5 is classified as male (the classes are balanced, so this midpoint is not
+tuned).
+
+**No leakage.** `plsr(..., scale = TRUE)` learns the centring and scaling from the rows it is fitted
+on and re-applies them to new data. Every validation fold is therefore preprocessed with statistics
+from its own training folds only.
+
+```{r plsda-functions}
+fit_plsda <- function(Xm, yy, ncomp) {
+  d <- data.frame(Y = as.numeric(yy == "Male")); d$X <- I(Xm)
+  plsr(Y ~ X, ncomp = ncomp, data = d, scale = TRUE, method = "oscorespls")
+}
+predict_plsda <- function(fit, Xnew, ncomp)
+  as.numeric(predict(fit, newdata = data.frame(X = I(Xnew)), ncomp = ncomp))
+make_folds <- function(yy, k) {        # stratified folds
+  f <- integer(length(yy))
+  for (g in levels(yy)) { i <- which(yy == g); f[i] <- sample(rep_len(1:k, length(i))) }
+  f
+}
+cv_plsda <- function(Xm, yy, max_lv = params$max_lv, k = params$k_folds, reps = params$n_repeats) {
+  max_lv <- min(max_lv, ncol(Xm), floor(nrow(Xm) * (k - 1) / k) - 1)
+  aucs <- NULL; oof <- matrix(0, nrow(Xm), max_lv)
+  for (r in 1:reps) {
+    folds <- make_folds(yy, k)
+    for (fo in 1:k) {
+      tr  <- folds != fo
+      fit <- fit_plsda(Xm[tr, , drop = FALSE], yy[tr], max_lv)
+      pr  <- matrix(sapply(1:max_lv, function(a) predict_plsda(fit, Xm[!tr, , drop = FALSE], a)), ncol = max_lv)
+      oof[!tr, ] <- oof[!tr, ] + pr / reps
+      aucs <- rbind(aucs, apply(pr, 2, auc_fast, yy = yy[!tr]))
+    }
+  }
+  list(auc = aucs, mean = colMeans(aucs), se = apply(aucs, 2, sd) / sqrt(nrow(aucs)), oof = oof)
+}
+# one-standard-error rule: simplest model within one SE of the best
+pick_1se <- function(m, se) { b <- which.max(m); which(m >= m[b] - se[b])[1] }
+```
+
+We tune the number of LVs (1 to `r params$max_lv`) with **`r params$n_repeats` × repeated stratified
+`r params$k_folds`-fold cross-validation**, using AUC as the figure of merit.
+
+```{r lv-selection, fig.cap = "Choosing the number of latent variables. The CV AUC (prediction) peaks, while the training fit R²Y keeps rising: over-fitting."}
+cv_full <- cv_plsda(Xtr, ytr)
+lv_full <- pick_1se(cv_full$mean, cv_full$se)
+lv_tab  <- data.frame(LV = seq_along(cv_full$mean), cv_auc = cv_full$mean, se = cv_full$se)
+lv_tab$R2Y <- as.numeric(R2(fit_plsda(Xtr, ytr, nrow(lv_tab)), estimate = "train", intercept = FALSE)$val)
+ggplot(lv_tab, aes(LV)) +
+  geom_ribbon(aes(ymin = cv_auc - se, ymax = cv_auc + se), fill = "#2471A3", alpha = .2) +
+  geom_line(aes(y = cv_auc, colour = "CV AUC")) + geom_point(aes(y = cv_auc, colour = "CV AUC")) +
+  geom_line(aes(y = R2Y, colour = "R²Y (training fit)"), linetype = 2) +
+  geom_vline(xintercept = lv_full, linetype = 3) +
+  scale_colour_manual(values = c("CV AUC" = "#2471A3", "R²Y (training fit)" = "grey40")) +
+  scale_x_continuous(breaks = lv_tab$LV) + labs(y = NULL, colour = NULL)
+```
+
+With all `r ncol(Xtr)` metabolites the 1-SE rule chooses **`r lv_full` LVs** (CV AUC
+`r f(cv_full$mean[lv_full])`). Beyond that, R²Y approaches 1 while the CV AUC stalls or drops:
+extra LVs memorise the training set instead of predicting better.
+
+```{r plsda-scores, fig.height = 4, fig.cap = "PLS-DA score plot (training set, all metabolites). Supervised, so the separation here is optimistic."}
+fit_full <- fit_plsda(Xtr, ytr, max(2, lv_full))
+ggplot(data.frame(LV1 = scores(fit_full)[, 1], LV2 = scores(fit_full)[, 2], sex = ytr),
+       aes(LV1, LV2, colour = sex)) + geom_point(size = 2) + stat_ellipse(level = .95) +
+  scale_colour_manual(values = COL_SEX) + labs(colour = NULL)
+```
+
+# VIP feature ranking
+
+The **Variable Importance in Projection** of metabolite *j* combines its weight in each LV with how
+much of the response that LV explains:
+
+$$\mathrm{VIP}_j = \sqrt{\frac{p\,\sum_{a=1}^{A} SSY_a\,(w_{ja}/\lVert w_a\rVert)^2}{\sum_{a=1}^{A} SSY_a}}$$
+
+where *p* is the number of metabolites, *w* the PLS weights and *SSY~a~* the variance of Y explained by
+LV *a*. The mean of VIP² is 1, so **VIP > 1** is the usual "important" threshold.
+
+```{r vip}
+vip <- function(fit, ncomp) {
+  W   <- loading.weights(fit)[, 1:ncomp, drop = FALSE]
+  Tt  <- scores(fit)[, 1:ncomp, drop = FALSE]
+  ssy <- Yloadings(fit)[1, 1:ncomp]^2 * colSums(Tt^2)
+  Wn  <- sweep(W, 2, sqrt(colSums(W^2)), "/")
+  sqrt(nrow(W) * (Wn^2 %*% ssy) / sum(ssy))[, 1]
+}
+higher_in <- function(Xm, yy) ifelse(apply(Xm[yy == "Male", , drop = FALSE], 2, median) >
+                                     apply(Xm[yy == "Female", , drop = FALSE], 2, median),
+                                     "Male", "Female")
+vip_full <- vip(fit_full, lv_full)
+vip_tab  <- data.frame(metabolite = names(vip_full), VIP = vip_full, higher_in = higher_in(Xtr, ytr))
+vip_tab  <- vip_tab[order(-vip_tab$VIP), ]
+```
+
+```{r vip-plot, fig.height = 6, fig.cap = "Top 25 metabolites by VIP (all-metabolite model). Dashed line = VIP 1."}
+ggplot(head(vip_tab, 25), aes(reorder(metabolite, VIP), VIP, fill = higher_in)) + geom_col() +
+  geom_hline(yintercept = 1, linetype = 2) + coord_flip() +
+  scale_fill_manual(values = COL_SEX[1:2]) + labs(x = NULL, fill = "Higher in")
+```
+
+`r sum(vip_tab$VIP > 1)` metabolites have VIP > 1. The ranking agrees with the univariate tests: the
+top VIPs include the FDR-significant acids.
+
+# Recursive Feature Elimination
+
+Starting with all metabolites, each RFE step:
+
+1. tunes the number of LVs by repeated CV and records the CV AUC;
+2. refits on the whole training set and computes the VIPs;
+3. drops the `r pct(params$rfe_drop, 0)` of metabolites with the lowest VIP.
+
+We stop at `r params$rfe_min` metabolites and choose the **smallest subset within one SE of the best
+CV AUC**.
+
+```{r rfe-function}
+run_rfe <- function(Xm, yy, reps = params$n_repeats) {
+  feats <- colnames(Xm); path <- list(); sets <- list()
+  repeat {
+    cv <- cv_plsda(Xm[, feats, drop = FALSE], yy, reps = reps)
+    lv <- pick_1se(cv$mean, cv$se)
+    path[[length(path) + 1]] <- data.frame(n_features = length(feats), LV = lv,
+                                           cv_auc = cv$mean[lv], se = cv$se[lv])
+    sets[[as.character(length(feats))]] <- feats
+    if (length(feats) <= params$rfe_min) break
+    v <- vip(fit_plsda(Xm[, feats, drop = FALSE], yy, max(lv, 1)), lv)
+    n_keep <- max(params$rfe_min, length(feats) - max(1, floor(params$rfe_drop * length(feats))))
+    feats  <- names(sort(v, decreasing = TRUE))[1:n_keep]
+  }
+  path <- do.call(rbind, path)
+  b    <- which.max(path$cv_auc)
+  ok   <- which(path$cv_auc >= path$cv_auc[b] - path$se[b])
+  best <- ok[which.min(path$n_features[ok])]
+  list(path = path, best = best, lv = path$LV[best],
+       features = sets[[as.character(path$n_features[best])]])
+}
+```
+
+```{r rfe-run}
+rfe <- run_rfe(Xtr, ytr)
+rfe$path$selected <- seq_len(nrow(rfe$path)) == rfe$best
+```
+
+```{r rfe-plot, fig.cap = "RFE path: CV AUC (mean ± SE) versus number of metabolites kept. Red = selected subset."}
+ggplot(rfe$path, aes(n_features, cv_auc)) +
+  geom_ribbon(aes(ymin = cv_auc - se, ymax = cv_auc + se), fill = "#2471A3", alpha = .2) +
+  geom_line(colour = "#2471A3") + geom_point(aes(colour = selected), size = 2) +
+  scale_colour_manual(values = c(`FALSE` = "#2471A3", `TRUE` = "red"), guide = "none") +
+  scale_x_log10() + labs(x = "Number of metabolites (log scale)", y = "CV AUC")
+```
+
+```{r plateau, include = FALSE}
+plat <- range(rfe$path$n_features[rfe$path$cv_auc >= 0.93])
+```
+
+CV AUC rises from `r f(rfe$path$cv_auc[1])` with all metabolites to a **plateau** above 0.93
+between roughly `r plat[1]` and `r plat[2]` metabolites (peak `r f(max(rfe$path$cv_auc))` at
+`r rfe$path$n_features[which.max(rfe$path$cv_auc)]`), then falls when too few remain. The 1-SE rule selects
+**`r length(rfe$features)` metabolites with `r rfe$lv` LVs** (CV AUC `r f(rfe$path$cv_auc[rfe$best])`).
+This is one point on the plateau, not a sharp optimum.
+
+> **Caution.** This CV AUC is **optimistic**. RFE chose the subset using the same training samples that
+> form the CV folds (feature selection outside the CV loop). Honest estimates come from the external
+> test set (section 12) and the repeated hold-out (section 13).
+
+# Final model and external validation
+
+```{r final-model}
+sel <- rfe$features; lv_final <- rfe$lv
+fit_final <- fit_plsda(Xtr[, sel, drop = FALSE], ytr, lv_final)
+score_te  <- predict_plsda(fit_final, Xte[, sel, drop = FALSE], lv_final)
+score_tr  <- predict_plsda(fit_final, Xtr[, sel, drop = FALSE], lv_final)
+pred_te   <- factor(ifelse(score_te > 0.5, "Male", "Female"), levels(y))
+cm <- table(Predicted = pred_te, True = yte)
+
+score_te_full <- predict_plsda(fit_plsda(Xtr, ytr, lv_full), Xte, lv_full)   # baseline: all metabolites
+roc_te      <- roc(yte, score_te,      levels = c("Female", "Male"), direction = "<", quiet = TRUE)
+roc_te_full <- roc(yte, score_te_full, levels = c("Female", "Male"), direction = "<", quiet = TRUE)
+roc_cv      <- roc(ytr, cv_plsda(Xtr[, sel, drop = FALSE], ytr, max_lv = lv_final)$oof[, lv_final],
+                   levels = c("Female", "Male"), direction = "<", quiet = TRUE)
+```
+
+```{r confusion}
+tab(data.frame(Predicted = rownames(cm), `True Female` = cm[, "Female"], `True Male` = cm[, "Male"],
+               check.names = FALSE),
+    "Confusion matrix on the external test set.")
+```
+
+```{r roc, fig.width = 6, fig.height = 6, out.width = "65%", fig.cap = "ROC curves of the final model."}
+roc_df <- function(r, lab) data.frame(fpr = 1 - r$specificities, tpr = r$sensitivities,
+                                      curve = sprintf("%s (AUC %.2f)", lab, auc(r)))
+rd <- rbind(roc_df(roc_te_full, "Test, all metabolites"),
+            roc_df(roc_te, "Test, selected metabolites"),
+            roc_df(roc_cv, "Training CV, selected (optimistic)"))
+ggplot(rd, aes(fpr, tpr, colour = curve)) + geom_path(linewidth = 1) +
+  geom_abline(linetype = 2, colour = "grey50") + coord_equal() +
+  scale_colour_manual(values = c("grey55", "#27AE60", "#2471A3")) +
+  labs(x = "1 - specificity", y = "Sensitivity (men detected)", colour = NULL) +
+  theme(legend.position = "bottom", legend.direction = "vertical")
+```
+
+```{r pred-scores, fig.height = 3.8, fig.cap = "Predicted PLS-DA scores. Dashed line = 0.5 threshold."}
+pd <- data.frame(score = c(score_tr, score_te), sex = c(ytr, yte),
+                 set = factor(rep(c("Training (fitted)", "External test"), c(length(ytr), length(yte))),
+                              c("Training (fitted)", "External test")))
+ggplot(pd, aes(sex, score, colour = sex)) + geom_jitter(width = .15, size = 2) +
+  geom_hline(yintercept = .5, linetype = 2) + facet_wrap(~ set) +
+  scale_colour_manual(values = COL_SEX) + guides(colour = "none") + labs(x = NULL, y = "Predicted score")
+```
+
+```{r final-features}
+ff <- data.frame(metabolite = sel, VIP = vip(fit_final, lv_final)[sel], higher_in = higher_in(Xtr, ytr)[sel])
+ff <- merge(ff, uni[, c("metabolite", "p_mw", "p_bh", "auc", "fc_MF")])
+ff <- ff[order(-ff$VIP), ]
+tab(head(ff, 15), sprintf("Top 15 of the %d selected metabolites (training-set statistics).", length(sel)), digits = 4)
+```
+
+```{r heatmap, fig.width = 9, fig.height = 8, out.width = "100%", fig.cap = "Selected metabolites across all samples (autoscaled log10, ordered by sex)."}
+hm  <- scale(Xl[, sel, drop = FALSE])
+ann <- data.frame(Sex = y, Set = ifelse(seq_along(y) %in% test_idx, "test", "train"), row.names = rownames(Xl))
+pheatmap(t(pmin(pmax(hm, -3), 3))[, order(y)], cluster_cols = FALSE, show_colnames = FALSE,
+         annotation_col = ann, fontsize_row = 6,
+         annotation_colors = list(Sex = COL_SEX[1:2], Set = c(train = "grey80", test = "black")))
+```
+
+# Figure-of-merit uncertainty
+
+A single test set of `r length(yte)` people gives a single number. We quantify how much it could vary.
+
+```{r ci}
+ci_delong <- ci.auc(roc_te, method = "delong")
+ci_boot   <- ci.auc(roc_te, method = "bootstrap", boot.n = params$n_boot, boot.stratified = TRUE)
+bci <- function(x, n) { b <- binom.test(x, n); c(x / n, b$conf.int) }   # Clopper-Pearson
+TP <- cm["Male", "Male"]; TN <- cm["Female", "Female"]
+acc <- bci(TP + TN, sum(cm)); sens <- bci(TP, sum(yte == "Male")); spec <- bci(TN, sum(yte == "Female"))
+metrics <- data.frame(
+  `Figure of merit` = c("AUC (DeLong CI)", "AUC (stratified bootstrap CI)", "Accuracy", "Sensitivity (men)",
+                        "Specificity (women)", "AUC, all-metabolite model"),
+  Estimate = c(auc(roc_te), auc(roc_te), acc[1], sens[1], spec[1], auc(roc_te_full)),
+  Lower    = c(ci_delong[1], ci_boot[1], acc[2], sens[2], spec[2], ci.auc(roc_te_full)[1]),
+  Upper    = c(ci_delong[3], ci_boot[3], acc[3], sens[3], spec[3], ci.auc(roc_te_full)[3]),
+  check.names = FALSE)
+tab(metrics, "External validation with 95% confidence intervals.")
+```
+
+The test AUC is **`r f(auc(roc_te))` (95% CI `r f(ci_delong[1])`–`r f(ci_delong[3])`)**, and the
+accuracy `r pct(acc[1])` (`r pct(acc[2])`–`r pct(acc[3])`). The intervals are wide because the test
+set is small.
+
+## Permutation test
+
+Is the model better than chance? We shuffle the sex labels `r params$n_perm` times and redo the CV
+(all metabolites, LV choice included) each time.
+
+```{r permutation, fig.height = 3.5, fig.cap = "Null distribution of the CV AUC with permuted labels. Red = observed."}
+perm_auc <- replicate(params$n_perm, max(cv_plsda(Xtr, sample(ytr), reps = 1)$mean))
+obs_auc  <- max(cv_plsda(Xtr, ytr, reps = 1)$mean)
+p_perm   <- (sum(perm_auc >= obs_auc) + 1) / (params$n_perm + 1)
+ggplot(data.frame(a = perm_auc), aes(a)) + geom_histogram(bins = 30, fill = "grey60", colour = "white") +
+  geom_vline(xintercept = obs_auc, colour = "red", linewidth = 1) +
+  labs(x = "CV AUC with permuted labels", y = "Count")
+```
+
+With shuffled labels the CV AUC averages `r f(mean(perm_auc))`; the real labels give
+`r f(obs_auc)` (quick 1-repeat CV). **p = `r f(p_perm, 4)`**, the smallest value possible with
+`r params$n_perm` permutations.
+
+## Repeated hold-out of the whole pipeline
+
+The fairest estimate: we redo *everything* (split, LV tuning, RFE, final fit) on `r params$n_splits`
+new random splits.
+
+```{r repeated-holdout}
+rep_tab <- do.call(rbind, lapply(1:params$n_splits, function(s) {
+  te <- sort(strat_split(y, params$test_fraction)); tr <- setdiff(seq_along(y), te)
+  r  <- run_rfe(Xl[tr, ], y[tr], reps = 2)
+  sc <- predict_plsda(fit_plsda(Xl[tr, r$features, drop = FALSE], y[tr], r$lv),
+                      Xl[te, r$features, drop = FALSE], r$lv)
+  cvf <- cv_plsda(Xl[tr, ], y[tr], reps = 2); lvf <- pick_1se(cvf$mean, cvf$se)
+  scf <- predict_plsda(fit_plsda(Xl[tr, ], y[tr], lvf), Xl[te, ], lvf)
+  data.frame(split = s, n_features = length(r$features), LV = r$lv,
+             auc_rfe = auc_fast(sc, y[te]), auc_all = auc_fast(scf, y[te]))
+}))
+```
+
+```{r repeated-plot, fig.width = 6, fig.height = 4, out.width = "65%", fig.cap = "External test AUC over the repeated hold-out splits."}
+rh <- rbind(data.frame(model = "All metabolites", auc = rep_tab$auc_all),
+            data.frame(model = "RFE-selected",   auc = rep_tab$auc_rfe))
+ggplot(rh, aes(model, auc, fill = model)) + geom_boxplot(width = .5, alpha = .6, outlier.shape = NA) +
+  geom_jitter(width = .1, size = 1.5) + geom_hline(yintercept = .5, linetype = 2) +
+  guides(fill = "none") + labs(x = NULL, y = "Test AUC")
+```
+
+Over `r params$n_splits` splits the test AUC is **`r f(mean(rep_tab$auc_rfe))` ±
+`r f(sd(rep_tab$auc_rfe))`** for the RFE model and `r f(mean(rep_tab$auc_all))` ±
+`r f(sd(rep_tab$auc_all))` with all metabolites. Our single split (`r f(auc(roc_te))`) sits near the
+top of that range, so the **realistic performance is AUC ≈ `r f(mean(rep_tab$auc_rfe), 2)`**. The
+selected subset size varies from `r min(rep_tab$n_features)` to `r max(rep_tab$n_features)`
+(median `r median(rep_tab$n_features)`): the core markers are stable, the exact list is not.
+
+# Interpretation in the light of prior art
+
+First we check that our processing reproduces the paper. We rerun the Mann-Whitney test on all
+samples, as the authors did, and compare with their published p-values (supplementary table 2).
+
+```{r paper-compare}
+paper <- as.data.frame(suppressMessages(read_excel(
+  file.path(params$data_dir, "41598_2018_29592_MOESM2_ESM.xlsx"), skip = 7, .name_repair = "minimal")))[, 1:12]
+names(paper) <- c("index", "inchikey", "ret_index", "quant_mz", "bb_id", "pubchem", "kegg",
+                  "known", "paper_VIP", "paper_RSD", "paper_p", "paper_p_adj")
+paper$bb_id <- as.integer(paper$bb_id)
+uni_all <- univariate(Xl, y)
+uni_all$bb_id <- annot$bb_id[match(uni_all$metabolite, annot$label)]
+cmp <- merge(uni_all, paper[, c("bb_id", "paper_VIP", "paper_p", "paper_p_adj")], by = "bb_id")
+rho <- cor(-log10(cmp$p_mw), -log10(cmp$paper_p), method = "spearman")
+```
+
+```{r paper-plot, fig.height = 5, fig.cap = "Our Mann-Whitney p-values versus the published ones (all samples)."}
+ggplot(cmp, aes(-log10(paper_p), -log10(p_mw), colour = known)) + geom_abline(linetype = 2) +
+  geom_point(alpha = .7) +
+  geom_text_repel(seed = 42, data = subset(cmp, p_bh < .05 & known), aes(label = metabolite), size = 2.8,
+                  show.legend = FALSE, max.overlaps = 30) +
+  scale_colour_manual(values = c(`TRUE` = "#2471A3", `FALSE` = "grey60"),
+                      labels = c(`TRUE` = "identified", `FALSE` = "unknown")) +
+  labs(x = "-log10 p (paper)", y = "-log10 p (this project)", colour = NULL)
+```
+
+The agreement is almost perfect (**Spearman ρ = `r f(rho, 2)`** over `r nrow(cmp)` metabolites), so
+the import and normalisation are right. We find `r sum(cmp$p_bh < .05)` metabolites at FDR < 0.05
+versus the paper's `r sum(cmp$paper_p_adj < .05)`. The small differences come from normalisation
+details and the outlier we removed.
+
+```{r highlights}
+hl_names <- c("succinic acid", "malic acid", "N-acetylaspartic acid", "citric acid",
+              "2-hydroxyglutaric acid", "alpha-ketoglutarate", "glycine", "4-hydroxybutyric acid",
+              "UDP-glucuronic acid", "stearic acid", "fumaric acid", "caprylic acid")
+hl <- uni_all[uni_all$metabolite %in% hl_names, c("metabolite", "p_mw", "p_bh", "fc_MF")]
+hl$higher_in <- ifelse(hl$fc_MF > 1, "Male", "Female")
+hl$in_final_model <- ifelse(hl$metabolite %in% sel, "yes", "no")
+tab(hl, "Metabolites highlighted by the paper, in our all-sample analysis and final model.", digits = 4)
+```
+
+**Biological reading.** Every highlighted metabolite points the same way as in the paper:
+
+* **Higher in women:** succinic, malic, fumaric, citric and 2-hydroxyglutaric acid are
+  **TCA-cycle intermediates** or close relatives, as are glycine and N-acetylaspartic acid. This
+  matches the paper's "TCA" enrichment cluster.
+* **Higher in men:** α-ketoglutarate, 4-hydroxybutyric acid (the paper's "butyrates" cluster) and
+  medium- and long-chain **saturated fatty acids** (caprylic, stearic acid).
+* The authors link part of the difference to **sex hormones**. For example, androgens stimulate
+  UDP-glucose dehydrogenase, which produces UDP-glucuronic acid, higher in men.
+* **Practical implication:** urinary biomarker studies (for example for interstitial cystitis, which
+  is far more common in women) should account for sex. Otherwise baseline sex differences can be
+  mistaken for disease effects.
+
+# Conclusions and limitations
+
+**Conclusions**
+
+* Sex leaves a **clear but diffuse** metabolic signature in urine. It is invisible in the first two
+  PCs, and only `r sum(uni$p_bh < params$fdr_level)` metabolites survive FDR correction in training.
+  Yet a PLS-DA model predicts sex on unseen people with AUC `r f(mean(rep_tab$auc_rfe), 2)`–`r f(auc(roc_te), 2)`.
+* VIP-guided RFE keeps `r length(sel)` metabolites and improves performance slightly over the full
+  model. It is also easier to interpret.
+* The model is significantly better than chance (permutation p = `r f(p_perm, 3)`), and the key
+  metabolites reproduce the published study.
+
+**Limitations**
+
+* **Small test set** (n = `r length(yte)`): wide confidence intervals. The repeated hold-out is the
+  more reliable summary.
+* **The CV AUC after RFE is optimistic**, because selection happened outside the CV loop. Nested CV
+  would remove this bias; the repeated hold-out plays that role here.
+* **Many unknown compounds** (`r sum(!annot$known)` of `r ncol(X_all)`) cannot be interpreted biologically.
+* **Noisy features** (QC RSD > 30%) were kept, as in the paper.
+* **Steps using all samples:** the zero-replacement value, the mTIC constant and the outlier PCA use
+  all samples before the split. None uses the labels, so the effect is negligible.
+* **Unmeasured confounders:** diet, age, hormonal status. One clinic and one analytical batch: no
+  independent validation cohort.
+
+# Appendix: session information {-}
+
+```{r session}
+sessionInfo()
+```
